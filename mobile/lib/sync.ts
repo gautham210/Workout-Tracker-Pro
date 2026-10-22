@@ -128,6 +128,7 @@ function isPermanentError(error: { code?: string; message?: string }) {
 
 async function runOnce(userId: string, force: boolean) {
   const { data } = await supabase.auth.getSession();
+  if (currentUserId !== userId) return;
   if (!data.session || data.session.user.id !== userId) { await refreshSyncState(userId); return; }
   const db = await getDb();
   const now = new Date().toISOString();
@@ -146,10 +147,14 @@ async function runOnce(userId: string, force: boolean) {
       let payload: unknown;
       try { payload = JSON.parse(op.payload); } catch { throw Object.assign(new Error('Corrupt local workout payload'), { code: '22023' }); }
       const { error } = await supabase.rpc('sync_workout_graph', { p_workout: payload });
+      if (currentUserId !== userId) return;
       if (error) throw error;
       offlineFlag = false;
-      await db.runAsync("UPDATE sync_outbox SET status = 'synced', last_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?", [new Date().toISOString(), op.id, userId]);
+      // A local edit can replace the payload while this RPC is awaiting the network.
+      // Acknowledge only the exact payload that reached the server.
+      await db.runAsync("UPDATE sync_outbox SET status = 'synced', last_error = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND payload = ?", [new Date().toISOString(), op.id, userId, op.payload]);
     } catch (raw) {
+      if (currentUserId !== userId) return;
       const error = raw as { code?: string; message?: string };
       const message = String(error?.message ?? 'Unknown sync error').slice(0, 500);
       if (isOfflineError(raw)) {
@@ -160,17 +165,18 @@ async function runOnce(userId: string, force: boolean) {
       const attempts = op.attempts + 1;
       const permanent = isPermanentError(error) || attempts >= MAX_TRANSIENT_ATTEMPTS;
       await db.runAsync(
-        'UPDATE sync_outbox SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-        [permanent ? 'failed' : 'pending', attempts, message, new Date(Date.now() + retryDelayMs(attempts)).toISOString(), new Date().toISOString(), op.id, userId]);
+        'UPDATE sync_outbox SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND payload = ?',
+        [permanent ? 'failed' : 'pending', attempts, message, new Date(Date.now() + retryDelayMs(attempts)).toISOString(), new Date().toISOString(), op.id, userId, op.payload]);
     } finally {
       inFlightOutboxIds.delete(op.id);
     }
   }
   // 'synced' is only ever reached via refreshSyncState finding zero unsynced rows.
-  await refreshSyncState(userId);
+  if (currentUserId === userId) await refreshSyncState(userId);
 }
 
 let runPromise: Promise<void> | null = null;
+let runUserId: string | null = null;
 let rerun = false;
 let rerunForce = false;
 
@@ -178,26 +184,33 @@ let rerunForce = false;
 export function processOutbox(userId: string, force = false): Promise<void> {
   if (!userId) return Promise.resolve();
   if (runPromise) {
+    // A new account must get its own pass, not a rerun for the previous owner.
+    if (runUserId !== userId) {
+      return runPromise.then(() => currentUserId === userId ? processOutbox(userId, force) : undefined);
+    }
     rerun = true;
     rerunForce = rerunForce || force;
     return runPromise;
   }
   if (currentUserId !== userId) resetSyncState(userId);
+  runUserId = userId;
   runPromise = (async () => {
     let useForce = force;
     try {
       do {
         rerun = false;
         try { await runOnce(userId, useForce); } catch (error) {
+          if (currentUserId !== userId) return;
           console.warn('[sync] engine error', error);
           if (isOfflineError(error)) offlineFlag = true;
           await refreshSyncState(userId).catch(() => undefined);
         }
         useForce = rerunForce;
         rerunForce = false;
-      } while (rerun);
+      } while (rerun && currentUserId === userId);
     } finally {
       runPromise = null;
+      runUserId = null;
     }
   })();
   return runPromise;

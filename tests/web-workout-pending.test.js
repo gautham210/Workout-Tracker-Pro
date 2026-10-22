@@ -52,3 +52,65 @@ test('isNetworkError recognises offline and fetch failures only', () => {
   assert.equal(isNetworkError({ message: 'TypeError: Failed to fetch' }, true), true);
   assert.equal(isNetworkError({ message: 'permission denied' }, true), false);
 });
+
+test('successful stale response cannot discard an edit queued during upload', async () => {
+  const storage = memory();
+  enqueuePendingWorkout('u1', graph('a'), { storage, now: 1 });
+  const edited = { ...graph('a'), notes: 'New set added offline' };
+  const result = await flushPendingWorkouts('u1', async () => {
+    enqueuePendingWorkout('u1', edited, { storage, now: 1 });
+    return {};
+  }, { storage });
+  assert.deepEqual(result.synced, []);
+  assert.deepEqual(result.remaining[0].graph, edited);
+  const retry = await flushPendingWorkouts('u1', async (sent) => {
+    assert.deepEqual(sent, edited);
+    return {};
+  }, { storage });
+  assert.deepEqual(retry.synced, ['a']);
+  assert.deepEqual(retry.remaining, []);
+});
+
+test('stale rejection does not attach failure metadata to a corrected workout', async () => {
+  const storage = memory();
+  enqueuePendingWorkout('u1', graph('a'), { storage, now: 1 });
+  const result = await flushPendingWorkouts('u1', async () => {
+    enqueuePendingWorkout('u1', { ...graph('a'), notes: 'corrected' }, { storage, now: 2 });
+    return { error: new Error('invalid old graph') };
+  }, { storage, online: true });
+  assert.equal(result.remaining[0].attempts, 0);
+  assert.equal(result.remaining[0].lastError, null);
+});
+
+test('corrupt queue is preserved instead of being overwritten by enqueue', () => {
+  const storage = memory();
+  for (const raw of ['{bad json', '{}', '[{"unexpected":true}]']) {
+    storage.setItem(pendingKey('u1'), raw);
+    assert.equal(enqueuePendingWorkout('u1', graph('a'), { storage }), false);
+    assert.equal(storage.getItem(pendingKey('u1')), raw);
+  }
+});
+
+test('failed durable acknowledgement does not report synced', async () => {
+  const storage = memory();
+  enqueuePendingWorkout('u1', graph('a'), { storage });
+  storage.removeItem = () => { throw new Error('storage unavailable'); };
+  const result = await flushPendingWorkouts('u1', async () => ({}), { storage });
+  assert.deepEqual(result.synced, []);
+  assert.equal(result.remaining.length, 1);
+});
+
+test('overlapping retry triggers share one in-flight upload per user', async () => {
+  const storage = memory();
+  enqueuePendingWorkout('u1', graph('a'), { storage });
+  let resolve;
+  let calls = 0;
+  const send = () => { calls++; return new Promise((done) => { resolve = done; }); };
+  const first = flushPendingWorkouts('u1', send, { storage });
+  const second = flushPendingWorkouts('u1', send, { storage });
+  assert.equal(first, second);
+  assert.equal(calls, 1);
+  resolve({});
+  await Promise.all([first, second]);
+  assert.deepEqual(getPendingWorkouts('u1', storage), []);
+});

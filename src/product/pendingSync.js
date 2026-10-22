@@ -5,6 +5,17 @@ export const pendingKey = (userId) => `wtp_pending_sync_v1_${userId}`;
 
 const defaultStorage = () => { try { return globalThis.localStorage || null; } catch { return null; } };
 
+function readQueue(userId, storage) {
+  const entries = JSON.parse(storage.getItem(pendingKey(userId)) || '[]');
+  if (!Array.isArray(entries) || entries.some((entry) => !entry?.graph?.id)) {
+    throw new Error('Invalid pending workout queue');
+  }
+  return entries;
+}
+
+const sameVersion = (a, b) => a.graph.id === b.graph.id &&
+  a.queuedAt === b.queuedAt && JSON.stringify(a.graph) === JSON.stringify(b.graph);
+
 export function getPendingWorkouts(userId, storage = defaultStorage()) {
   if (!userId || !storage) return [];
   try {
@@ -32,7 +43,10 @@ function save(userId, entries, storage) {
  */
 export function enqueuePendingWorkout(userId, graph, { storage = defaultStorage(), now = Date.now(), error = null, labels = null } = {}) {
   if (!userId || !storage || !graph?.id) return false;
-  const rest = getPendingWorkouts(userId, storage).filter((entry) => entry.graph.id !== graph.id);
+  let rest;
+  // Do not overwrite recoverable data when a queue cannot be decoded.
+  try { rest = readQueue(userId, storage).filter((entry) => entry.graph.id !== graph.id); }
+  catch { return false; }
   const entry = { id: graph.id, queuedAt: now, attempts: 0, lastError: error, graph };
   if (labels && typeof labels === 'object') entry.labels = labels;
   return save(userId, [...rest, entry], storage);
@@ -53,14 +67,38 @@ export function isNetworkError(error, online = globalThis.navigator?.onLine) {
  * Sends queued workouts oldest first. `send(graph)` resolves `{ error }`. A network error stops the
  * run (still offline); any other error keeps that entry, records it, and continues.
  */
-export async function flushPendingWorkouts(userId, send, { storage = defaultStorage(), online } = {}) {
+const activeFlushes = new WeakMap();
+
+export function flushPendingWorkouts(userId, send, { storage = defaultStorage(), online } = {}) {
+  if (!userId || !storage) return Promise.resolve({ synced: [], remaining: [] });
+  let runs = activeFlushes.get(storage);
+  if (!runs) { runs = new Map(); activeFlushes.set(storage, runs); }
+  if (runs.has(userId)) return runs.get(userId);
+  const run = flushQueue(userId, send, storage, online).finally(() => {
+    runs.delete(userId);
+  });
+  runs.set(userId, run);
+  return run;
+}
+
+async function flushQueue(userId, send, storage, online) {
   const entries = getPendingWorkouts(userId, storage).sort((a, b) => a.queuedAt - b.queuedAt);
   const synced = [];
   for (const entry of entries) {
     let outcome;
     try { outcome = await send(entry.graph); } catch (error) { outcome = { error }; }
-    if (!outcome?.error) { removePendingWorkout(userId, entry.graph.id, storage); synced.push(entry.graph.id); continue; }
-    const current = getPendingWorkouts(userId, storage).map((item) => item.graph.id === entry.graph.id ? { ...item, attempts: item.attempts + 1, lastError: String(outcome.error.message || outcome.error).slice(0, 200) } : item);
+    let latest;
+    try { latest = readQueue(userId, storage); } catch { break; }
+    if (!outcome?.error) {
+      // The user may have edited this workout while the request was in flight.
+      // Only acknowledge the version actually sent, and only after durable cleanup.
+      const matches = latest.some((item) => sameVersion(item, entry));
+      if (matches && save(userId, latest.filter((item) => !sameVersion(item, entry)), storage)) {
+        synced.push(entry.graph.id);
+      }
+      continue;
+    }
+    const current = latest.map((item) => sameVersion(item, entry) ? { ...item, attempts: item.attempts + 1, lastError: String(outcome.error.message || outcome.error).slice(0, 200) } : item);
     save(userId, current, storage);
     if (isNetworkError(outcome.error, online)) break;
   }
