@@ -33,15 +33,15 @@ const ProtectedRoute = ({ children }) => {
 };
 
 function App() {
-  const { user } = useAuth();
+  const { user, passwordRecovery } = useAuth();
   return (
     <BrowserRouter>
       {/* Top-level guard: a failed route render must not leave a blank page. */}
       <ErrorBoundary>
       <Suspense fallback={<main className="route-loading" aria-live="polite">Loading your workspace…</main>}>
         <Routes>
-          <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginExperience />} />
-          <Route path="/" element={<ProtectedRoute><Suspense fallback={<ShellSkeleton />}><AppShell /></Suspense></ProtectedRoute>}>
+          <Route path="/login" element={user && !passwordRecovery ? <Navigate to="/" replace /> : <LoginExperience />} />
+          <Route path="/" element={<ProtectedRoute><Suspense fallback={<ShellSkeleton />}><AppShell key={user?.id || 'anon'} /></Suspense></ProtectedRoute>}>
             <Route index element={<HomeExperience />} />
             <Route path="workout" element={<WorkoutExperience />} />
           <Route path="history" element={<HistoryExperience />} />

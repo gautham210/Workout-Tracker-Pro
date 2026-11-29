@@ -47,6 +47,19 @@
 
 begin;
 
+revoke all on table
+  public.profiles,
+  public.exercises,
+  public.workout_sessions,
+  public.session_exercises,
+  public.sets,
+  public.bodyweight_logs,
+  public.athlete_preferences,
+  public.body_metrics_logs,
+  public.nutrition_targets,
+  public.food_entries
+from anon;
+
 revoke truncate, references, trigger on table
   public.profiles,
   public.exercises,
@@ -58,11 +71,11 @@ revoke truncate, references, trigger on table
   public.body_metrics_logs,
   public.nutrition_targets,
   public.food_entries
-from anon, authenticated;
+from authenticated;
 
--- Defence in depth: RLS is bypassed by the table owner. These are client-facing tables and
--- the application never connects as owner, so forcing RLS closes that door too.
-alter table public.profiles force row level security;
+-- Defence in depth: RLS is bypassed by the table owner. Note that `public.profiles` is NOT
+-- forced here because `public.handle_new_user()` runs as the function owner during signup when
+-- `auth.uid()` is NULL; forcing RLS on profiles without `BYPASSRLS` would break new signups.
 alter table public.workout_sessions force row level security;
 alter table public.session_exercises force row level security;
 alter table public.sets force row level security;

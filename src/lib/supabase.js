@@ -18,15 +18,23 @@ export const isSupabaseConfigured = supabaseConfigErrors.length === 0;
 
 const MAX_RETRIES = 2;
 const BACKOFF_MS = [300, 800];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Kept for API compatibility; there is no global cooldown any more. */
-export function resetNetworkCooldown() {}
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+  const id = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  }, ms);
+  function onAbort() {
+    clearTimeout(id);
+    reject(new DOMException('Aborted', 'AbortError'));
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
 
 /**
  * Fetch wrapper for the Supabase client. Retries only idempotent GET requests on
- * network errors or 5xx responses with a short backoff. Never retries aborts and
- * never throttles auth/token refresh calls.
+ * network errors or 5xx responses with a short backoff. Never retries aborts,
+ * skips retry waits when offline, and never throttles auth/token refresh calls.
  */
 async function customResilientFetch(input, init) {
   const method = String(init?.method || (typeof input !== 'string' && input?.method) || 'GET').toUpperCase();
@@ -35,15 +43,17 @@ async function customResilientFetch(input, init) {
   for (;;) {
     try {
       const response = await fetch(input, init);
-      if (canRetry && response.status >= 500 && attempt < MAX_RETRIES) {
-        await sleep(BACKOFF_MS[attempt]);
+      if (canRetry && response.status >= 500 && attempt < MAX_RETRIES && globalThis.navigator?.onLine !== false) {
+        await sleep(BACKOFF_MS[attempt], init?.signal);
         attempt++;
         continue;
       }
       return response;
     } catch (error) {
-      if (error?.name === 'AbortError' || !canRetry || attempt >= MAX_RETRIES || init?.signal?.aborted) throw error;
-      await sleep(BACKOFF_MS[attempt]);
+      if (error?.name === 'AbortError' || !canRetry || attempt >= MAX_RETRIES || init?.signal?.aborted || globalThis.navigator?.onLine === false) {
+        throw error;
+      }
+      await sleep(BACKOFF_MS[attempt], init?.signal);
       attempt++;
     }
   }
@@ -51,7 +61,11 @@ async function customResilientFetch(input, init) {
 
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseKey, {
-      auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
+      auth: {
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: typeof window !== 'undefined',
+      },
       global: { fetch: customResilientFetch },
     })
   : null;

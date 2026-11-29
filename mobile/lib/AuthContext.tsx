@@ -1,10 +1,10 @@
 import React, { createContext, useState, useEffect, useContext, useCallback, useRef } from 'react';
-import { supabase } from './supabase';
+import { supabase, safeStorage } from './supabase';
 import { Session, User } from '@supabase/supabase-js';
-import { clearLocalDb, getUnsyncedCount } from './db';
-import { processOutbox, resetSyncState } from './sync';
+import { clearLocalDb, getUnsyncedCount, hasActiveUnfinishedSession } from './db';
+import { processOutbox, resetSyncState, waitForSyncIdle } from './sync';
 
-export type SignOutResult = { ok: true } | { ok: false; unsynced: number };
+export type SignOutResult = { ok: true } | { ok: false; unsynced: number; activeDraft?: boolean };
 
 type AuthContextType = {
   user: User | null;
@@ -64,15 +64,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (unsynced > 0) {
           await processOutbox(uid, true).catch(() => undefined);
           unsynced = await getUnsyncedCount(uid);
-          if (unsynced > 0) return { ok: false, unsynced };
         }
-      } else {
-        await clearLocalDb(uid);
+        const activeDraft = await hasActiveUnfinishedSession(uid);
+        if (unsynced > 0 || activeDraft) return { ok: false, unsynced, activeDraft };
       }
+      resetSyncState(null);
+      await waitForSyncIdle();
+      await Promise.allSettled([
+        safeStorage.removeItem(`wtp_hydro_type:${uid}`),
+        safeStorage.removeItem(`wtp_hydro_interval:${uid}`),
+        clearLocalDb(uid),
+      ]);
+    } else {
+      resetSyncState(null);
     }
-    resetSyncState(null);
-    const { error } = await supabase.auth.signOut();
-    if (error) await supabase.auth.signOut({ scope: 'local' }); // e.g. offline: still end the local session
+    const { error } = await Promise.race([
+      supabase.auth.signOut(),
+      new Promise<{ error: Error }>((resolve) => setTimeout(() => resolve({ error: new Error('Sign out timed out') }), 6000)),
+    ]);
+    if (error) await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined); // e.g. offline/timeout: still end the local session
     applySession(null);
     return { ok: true };
   }, [applySession]);

@@ -33,6 +33,36 @@ function ErrorScreen({ title, message, onRetry }: { title: string; message: stri
   );
 }
 
+class RootErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : 'An unexpected error occurred.',
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <ErrorScreen
+          title="Something went wrong"
+          message={this.state.message || 'Please reload this screen.'}
+          onRetry={() => this.setState({ hasError: false, message: '' })}
+        />
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function DbProvider({ children }: { children: React.ReactNode }) {
   const [dbReady, setDbReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,15 +70,21 @@ function DbProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    setError(null);
-    initDb().then(() => { if (active) setDbReady(true); }).catch((err) => {
-      console.error('[db] init failed', err);
-      if (active) setError(err instanceof Error ? err.message : 'The local database could not be opened.');
-    });
+    initDb()
+      .then(() => {
+        if (active) setDbReady(true);
+      })
+      .catch((err) => {
+        console.error('[db] init failed', err);
+        if (active) setError(err instanceof Error ? err.message : 'The local database could not be opened.');
+      });
     return () => { active = false; };
   }, [attempt]);
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const retry = useCallback(() => {
+    setError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   if (error) return <ErrorScreen title="Could not open local data" message={error} onRetry={retry} />;
   if (!dbReady) return <Splash />;
@@ -59,29 +95,28 @@ function RootLayoutNav() {
   const { user, isLoading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+  const userId = user?.id;
 
   useEffect(() => {
     if (isLoading) return;
-
     const inAuthGroup = segments[0] === '(auth)';
-
     if (!user && !inAuthGroup) {
       router.replace('/sign-in');
     } else if (user && inAuthGroup) {
       router.replace('/(tabs)/');
     }
-  }, [user, isLoading, segments]);
+  }, [user, isLoading, segments, router]);
 
   // Only mounted after the database is ready (see DbProvider), so the outbox always exists.
   useEffect(() => {
-    if (!user) return;
-    return startSyncEngine(user.id);
-  }, [user?.id]);
+    if (!userId) return;
+    return startSyncEngine(userId);
+  }, [userId]);
 
   if (isLoading) return <Splash />;
 
   return (
-    <ExpoStack screenOptions={{ headerShown: false }}>
+    <ExpoStack key={userId ?? 'anon'} screenOptions={{ headerShown: false }}>
       <ExpoStack.Screen name="(tabs)" options={{ headerShown: false }} />
       <ExpoStack.Screen name="(auth)" options={{ headerShown: false }} />
     </ExpoStack>
@@ -91,11 +126,13 @@ function RootLayoutNav() {
 export default function RootLayout() {
   if (configError) return <ErrorScreen title="App configuration error" message={configError} />;
   return (
-    <DbProvider>
-      <AuthProvider>
-        <RootLayoutNav />
-      </AuthProvider>
-    </DbProvider>
+    <RootErrorBoundary>
+      <DbProvider>
+        <AuthProvider>
+          <RootLayoutNav />
+        </AuthProvider>
+      </DbProvider>
+    </RootErrorBoundary>
   );
 }
 

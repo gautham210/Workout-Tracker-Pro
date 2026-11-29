@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { clearUserLocalCaches } from '../lib/api';
+import { invalidateSessionCache } from '../product/analyticsData';
 
 const AuthContext = createContext({});
 
@@ -38,6 +39,8 @@ const getCachedProfile = (userId) => {
 const sameUserData = (a, b) =>
   a?.id === b?.id && a?.email === b?.email && JSON.stringify(a?.user_metadata) === JSON.stringify(b?.user_metadata);
 
+const OFFLINE_ERROR_RE = /fetch|network|offline|load failed|timed out|timeout/i;
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(() => getCachedUser());
   const [profile, setProfile] = useState(() => {
@@ -46,6 +49,7 @@ export const AuthProvider = ({ children }) => {
   });
   const [loading, setLoading] = useState(true);
   const [networkError, setNetworkError] = useState(null);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   // Refs hold everything handleSession/fetchProfile need so both stay referentially
   // stable and the auth subscription is created exactly once.
@@ -57,7 +61,7 @@ export const AuthProvider = ({ children }) => {
   const inflightRef = useRef(null);          // user id currently being fetched
   const generationRef = useRef(0);           // bumps on every sign-out / account switch
 
-  const applySignedOut = useCallback(() => {
+  const applySignedOut = useCallback(({ keepDraft = false } = {}) => {
     const previousId = userRef.current?.id ?? loadedUserIdRef.current;
     generationRef.current += 1;
     inflightRef.current = null;
@@ -65,7 +69,8 @@ export const AuthProvider = ({ children }) => {
     lastFetchedAtRef.current = 0;
     userRef.current = null;
     profileRef.current = null;
-    if (previousId) clearUserLocalCaches(previousId);
+    invalidateSessionCache(previousId || undefined);
+    if (previousId) clearUserLocalCaches(previousId, { keepDraft });
     setUser(null);
     setProfile(null);
     setNetworkError(null);
@@ -104,7 +109,7 @@ export const AuthProvider = ({ children }) => {
 
     try {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        finish();
+        finish(profileRef.current ?? getCachedProfile(sessionUser.id));
         setNetworkError('offline');
         return;
       }
@@ -130,12 +135,15 @@ export const AuthProvider = ({ children }) => {
         }
         const { data: fresh } = await supabase.from('profiles').select('*').eq('id', sessionUser.id).single();
         finish(fresh ?? null, { loaded: true });
+        if (fresh) {
+          try { localStorage.setItem(`wtp_profile_${sessionUser.id}`, JSON.stringify(fresh)); } catch { /* quota */ }
+        }
         return;
       }
 
       if (error) {
         console.error('[AUTH] Profile database error:', error.message);
-        finish(profileRef.current ?? null);
+        finish(profileRef.current ?? getCachedProfile(sessionUser.id));
         return;
       }
 
@@ -147,7 +155,7 @@ export const AuthProvider = ({ children }) => {
         userRef.current = userRef.current ?? sessionUser;
         setUser((prev) => prev ?? sessionUser);
         setLoading(false);
-        setNetworkError(err.message?.includes('offline') ? 'offline' : 'network');
+        setNetworkError(OFFLINE_ERROR_RE.test(err?.message || '') && typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'network');
       }
     } finally {
       if (inflightRef.current === sessionUser.id) inflightRef.current = null;
@@ -155,13 +163,15 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   // ── Unified Session Handler (stable) ──────────────────────────────────────
-  const handleSession = useCallback((session) => {
+  const handleSession = useCallback((session, event) => {
     if (!mountedRef.current) return;
+    if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
     const nextUser = session?.user ?? null;
 
     if (!nextUser) {
-      // A missing session means signed out; never resurrect the previous user.
-      applySignedOut();
+      // Explicit/cross-tab SIGNED_OUT clears drafts; involuntary token/network drops preserve them.
+      applySignedOut({ keepDraft: event !== 'SIGNED_OUT' });
+      if (event === 'SIGNED_OUT') setPasswordRecovery(false);
       return;
     }
 
@@ -183,20 +193,27 @@ export const AuthProvider = ({ children }) => {
     let active = true;
     let eventSeen = false;
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       eventSeen = true;
-      handleSession(session);
+      handleSession(session, event);
     });
 
     const fallBackToCache = (message, isNetwork) => {
       console.error('[AUTH] Initial getSession failed:', message);
-      if (isNetwork) setNetworkError('network');
-      const cachedUser = isNetwork ? getCachedUser() : null;
+      if (!isNetwork) {
+        // Authoritative non-network error: never leave unverified cached user authenticated.
+        applySignedOut({ keepDraft: true });
+        return;
+      }
+      setNetworkError(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'network');
+      const cachedUser = getCachedUser();
       if (cachedUser) {
         userRef.current = cachedUser;
         setUser(cachedUser);
         setProfile(getCachedProfile(cachedUser.id));
+      } else {
+        applySignedOut({ keepDraft: true });
       }
       setLoading(false);
     };
@@ -205,12 +222,12 @@ export const AuthProvider = ({ children }) => {
       // A newer auth event (e.g. SIGNED_OUT) already settled the state.
       if (!active || eventSeen) return;
       if (error) {
-        fallBackToCache(error.message, /fetch|network|offline/i.test(error.message || ''));
+        fallBackToCache(error.message, OFFLINE_ERROR_RE.test(error.message || ''));
         return;
       }
       handleSession(session);
     }).catch((err) => {
-      if (active && !eventSeen) fallBackToCache(err.message, true);
+      if (active && !eventSeen) fallBackToCache(err?.message || 'Network error', true);
     });
 
     return () => {
@@ -218,7 +235,7 @@ export const AuthProvider = ({ children }) => {
       mountedRef.current = false;
       subscription.unsubscribe();
     };
-  }, [handleSession]);
+  }, [applySignedOut, handleSession]);
 
   const refreshProfile = useCallback(async () => {
     const current = userRef.current;
@@ -228,9 +245,16 @@ export const AuthProvider = ({ children }) => {
     await fetchProfile(current, { force: true });
   }, [fetchProfile]);
 
+  const clearPasswordRecovery = useCallback(() => setPasswordRecovery(false), []);
+
   return (
-    <AuthContext.Provider value={{ user, profile, refreshProfile, loading, networkError }}>
-      {!loading && children}
+    <AuthContext.Provider value={{ user, profile, refreshProfile, loading, networkError, passwordRecovery, clearPasswordRecovery }}>
+      {loading && !user ? (
+        <div className="shell-skeleton" aria-busy="true" aria-live="polite">
+          <div className="shell-skeleton-bar" />
+          <p>Loading your workspace…</p>
+        </div>
+      ) : children}
     </AuthContext.Provider>
   );
 };

@@ -62,6 +62,6 @@ export function calculateBodyMetrics(input = {}) {
 }
 
 export const fiberTarget = (calories) => (calories ? Math.round(Math.max(25, (calories / 1000) * 14)) : null);
-export const waterTarget = (weightKg) => (weightKg ? Math.round(weightKg * 35) : null);
+export const waterTarget = (weightKg) => (weightKg ? Math.min(15000, Math.round(weightKg * 35)) : null);
 
 export const roundMetric = (value, places = 0) => value === null || value === undefined || !Number.isFinite(value) ? null : Number(value.toFixed(places));

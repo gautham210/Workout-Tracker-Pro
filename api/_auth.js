@@ -14,17 +14,19 @@ function authConfig() {
   return { url, key };
 }
 
+const SERVER_AUTH_OPTIONS = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+
 let verifierClient = null;
 function verifier() {
   // The anon key is only used to ask Supabase Auth to verify the presented JWT.
-  if (!verifierClient) { const { url, key } = authConfig(); verifierClient = createClient(url, key); }
+  if (!verifierClient) { const { url, key } = authConfig(); verifierClient = createClient(url, key, SERVER_AUTH_OPTIONS); }
   return verifierClient;
 }
 
 /** RLS-bound database client for the bearer token. Throws AuthConfigError if env is missing. */
 export function authenticatedDatabaseClient(req) {
   const { url, key } = authConfig();
-  return createClient(url, key, { global: { headers: { Authorization: req.headers.authorization } } });
+  return createClient(url, key, { ...SERVER_AUTH_OPTIONS, global: { headers: { Authorization: req.headers.authorization } } });
 }
 
 /** Extracts a bearer token without touching the network. Returns { token } or { error }. */

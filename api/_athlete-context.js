@@ -1,7 +1,7 @@
 import { authenticatedDatabaseClient } from './_auth.js';
 
 const boundedText = (value, max = 100) => typeof value === 'string' ? value.slice(0, max) : null;
-const number = value => Number.isFinite(Number(value)) ? Number(value) : null;
+const number = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
 
 // This is a fixed, RLS-bound context projection—not a generic database tool.
 // The LLM only sees a compact fact bundle and cannot choose tables, filters, or
@@ -28,7 +28,7 @@ export async function loadAthleteContext(req) {
   const targets = valueAt(4) || null;
   const meals = valueAt(5) || [];
   const sessions = valueAt(6) || [];
-  const weight = metricRows[0]?.weight_kg ?? legacyWeights[0]?.weight_kg ?? null;
+  const weight = metricRows.find(row => number(row?.weight_kg) !== null)?.weight_kg ?? legacyWeights[0]?.weight_kg ?? null;
   const today = new Date().toISOString().slice(0, 10);
   const todayMeals = meals.filter(meal => String(meal.logged_at || '').slice(0, 10) === today);
   const mealTotals = todayMeals.reduce((total, meal) => ({

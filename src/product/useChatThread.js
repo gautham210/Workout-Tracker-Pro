@@ -26,7 +26,7 @@ function persist(key, messages) {
  * Shared conversation state for Coach and Nutritionist. The greeting is not stored; error bubbles
  * are shown in the thread but never persisted or sent to the model.
  */
-export function useChatThread({ storageKey, extraBody, mapReply, timeoutMs = 25_000, unreadable = 'The assistant returned an unreadable response.' }) {
+export function useChatThread({ storageKey, extraBody, mapReply, timeoutMs = 45_000, unreadable = 'The assistant returned an unreadable response.' }) {
   const [messages, setMessages] = useState(() => load(storageKey));
   const [loading, setLoading] = useState(false);
   const controller = useRef(null);
@@ -40,7 +40,11 @@ export function useChatThread({ storageKey, extraBody, mapReply, timeoutMs = 25_
 
   useEffect(() => {
     if (messagesKey.current === storageKey) return;
-    controller.current?.abort();
+    if (controller.current) {
+      controller.current.userStopped = true;
+      controller.current.abort();
+      controller.current = null;
+    }
     queueMicrotask(() => {
       messagesKey.current = storageKey;
       setMessages(load(storageKey));
@@ -86,8 +90,11 @@ export function useChatThread({ storageKey, extraBody, mapReply, timeoutMs = 25_
     controller.current.abort();
   }, []);
   const reset = useCallback(() => {
-    controller.current?.abort();
-    controller.current = null;
+    if (controller.current) {
+      controller.current.userStopped = true;
+      controller.current.abort();
+      controller.current = null;
+    }
     setLoading(false);
     setMessages([]);
   }, []);

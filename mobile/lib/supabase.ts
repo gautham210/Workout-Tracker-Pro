@@ -54,22 +54,26 @@ async function secureDeleteAll(key: string) {
 async function secureSet(key: string, value: string) {
   const parts: string[] = [];
   for (let i = 0; i < value.length; i += CHUNK_SIZE) parts.push(value.slice(i, i + CHUNK_SIZE));
-  await secureDeleteAll(key);
+  const oldCount = Number(await SecureStore.getItemAsync(countKey(key)).catch(() => 0)) || 0;
+  // Write all new chunks before updating count or removing trailing chunks so a crash never wipes the token.
   for (let i = 0; i < parts.length; i++) await SecureStore.setItemAsync(chunkKey(key, i), parts[i]);
   await SecureStore.setItemAsync(countKey(key), String(parts.length));
+  for (let i = parts.length; i < oldCount; i++) {
+    await SecureStore.deleteItemAsync(chunkKey(key, i)).catch(() => undefined);
+  }
+  await SecureStore.deleteItemAsync(key).catch(() => undefined);
 }
 
 async function secureGet(key: string): Promise<string | null> {
   const countRaw = await SecureStore.getItemAsync(countKey(key));
   if (countRaw) {
     const count = Number(countRaw);
-    let out = '';
-    for (let i = 0; i < count; i++) {
-      const part = await SecureStore.getItemAsync(chunkKey(key, i));
-      if (part == null) return null;
-      out += part;
-    }
-    return out;
+    if (!Number.isInteger(count) || count <= 0) return null;
+    const parts = await Promise.all(
+      Array.from({ length: count }, (_, i) => SecureStore.getItemAsync(chunkKey(key, i))),
+    );
+    if (parts.some((part) => part == null)) return null;
+    return parts.join('');
   }
   return SecureStore.getItemAsync(key); // legacy unchunked value
 }
@@ -117,8 +121,26 @@ const authStorage = {
 /** Non-null when env configuration is missing; the root layout renders this instead of the app. */
 export const configError = getConfigError();
 
+const SUPABASE_FETCH_TIMEOUT_MS = 25_000;
+function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (typeof AbortController !== 'function') return fetch(input, init);
+  const controller = new AbortController();
+  const external = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), SUPABASE_FETCH_TIMEOUT_MS);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+    external?.removeEventListener('abort', onExternalAbort);
+  });
+}
+
 // createClient throws on empty values, so use inert placeholders when misconfigured (the app never renders in that case).
 export const supabase = createClient(SUPABASE_URL || 'https://config-missing.invalid', SUPABASE_ANON_KEY || 'config-missing', {
+  global: { fetch: fetchWithTimeout },
   auth: {
     storage: authStorage,
     autoRefreshToken: true,

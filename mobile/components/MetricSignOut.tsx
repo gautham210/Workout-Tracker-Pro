@@ -14,9 +14,16 @@ export default function MetricSignOut() {
     try {
       const result = await signOut(discardUnsynced ? { discardUnsynced: true } : undefined);
       if (!result.ok) {
+        const parts: string[] = [];
+        if (result.unsynced > 0) {
+          parts.push(`${result.unsynced} pending change${result.unsynced === 1 ? '' : 's'} could not sync right now.`);
+        }
+        if (result.activeDraft) {
+          parts.push('An unfinished active workout is open on this device.');
+        }
         Alert.alert(
-          'Some workouts have not synced',
-          `${result.unsynced} workout${result.unsynced === 1 ? ' is' : 's are'} still only on this device and could not be uploaded right now. Signing out and discarding will permanently delete ${result.unsynced === 1 ? 'it' : 'them'}.`,
+          'Local workout data will be lost',
+          `${parts.join(' ')} Signing out and discarding will permanently delete local data for this account.`,
           [
             { text: 'Stay signed in', style: 'cancel' },
             { text: 'Sign out and discard', style: 'destructive', onPress: () => { run(true); } },

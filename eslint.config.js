@@ -36,22 +36,16 @@ export default defineConfig([
       // TypeScript itself reports these; the base rules produce false positives on type syntax.
       'no-undef': 'off',
       'no-unused-vars': 'off',
-      '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/no-explicit-any': 'off',
       // Metro resolves static image assets through require(); a static import cannot express it.
       '@typescript-eslint/no-require-imports': 'off',
-      // React Compiler-era rules introduced with eslint-plugin-react-hooks v7. The web app is
-      // clean; the Expo app predates linting and carries ~15 pre-existing findings that need a
-      // deliberate refactor with on-device verification. They are tracked as warnings rather than
-      // suppressed, so they stay visible until each is fixed.
-      'react-hooks/refs': 'warn',
-      'react-hooks/set-state-in-effect': 'warn',
-      'react-hooks/purity': 'warn',
-      'react-hooks/immutability': 'warn',
-      'react-hooks/globals': 'warn',
-      // Attaching `cause` when re-throwing is an improvement, but touching shipped mobile error
-      // paths needs device verification. Tracked as a warning.
-      'preserve-caught-error': 'warn',
+      'react-hooks/refs': 'error',
+      'react-hooks/set-state-in-effect': 'error',
+      'react-hooks/purity': 'error',
+      'react-hooks/immutability': 'error',
+      'react-hooks/globals': 'error',
+      'preserve-caught-error': 'error',
     },
   },
   {
