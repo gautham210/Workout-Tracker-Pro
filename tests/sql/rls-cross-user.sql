@@ -15,8 +15,6 @@
 -- Usage:  psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f tests/sql/rls-cross-user.sql
 -- ============================================================================
 
-\set ON_ERROR_STOP on
-
 begin;
 
 -- Fixed, obviously-fake ids so re-runs are deterministic and cannot collide with real users.
@@ -27,21 +25,21 @@ insert into _rls_probe_ids values
 -- Two throwaway auth users.
 insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
                         raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-select '00000000-0000-0000-0000-000000000000', p.id, 'authenticated', 'authenticated',
-       p.id::text || '@rls-probe.invalid', crypt('probe', gen_salt('bf')), now(),
+select '00000000-0000-0000-0000-000000000000', u.uid, 'authenticated', 'authenticated',
+       u.uid::text || '@rls-probe.invalid', crypt('probe', gen_salt('bf')), now(),
        '{"provider":"email","providers":["email"]}', '{}', now(), now()
-from _rls_probe_ids p
-where not exists (select 1 from auth.users u where u.id = p.id);
+from (select a as uid from _rls_probe_ids union all select b as uid from _rls_probe_ids) u
+where not exists (select 1 from auth.users existing where existing.id = u.uid);
 
 -- User A owns a workout session, a food entry and a body-metric row.
 insert into public.workout_sessions (id, user_id, date, is_finished)
-select 'probe-session-a', a.id, now(), true from _rls_probe_ids;
+select 'probe-session-a', p.a, now(), true from _rls_probe_ids p;
 
 insert into public.food_entries (user_id, logged_at, name, calories)
-select a.id, now(), 'probe meal', 100 from _rls_probe_ids;
+select p.a, now(), 'probe meal', 100 from _rls_probe_ids p;
 
 insert into public.body_metrics_logs (user_id, logged_at, weight_kg)
-select a.id, current_date, 80 from _rls_probe_ids;
+select p.a, current_date, 80 from _rls_probe_ids p;
 
 -- ---- As USER A: own data must be visible -----------------------------------
 select set_config('request.jwt.claims',
@@ -149,10 +147,7 @@ begin
   raise exception 'FAIL: anon was able to TRUNCATE workout_sessions';
 exception
   when insufficient_privilege then raise notice 'PASS: anon cannot TRUNCATE';
-  when others then raise notice 'TRUNCATE blocked with %', sqlerrm;
 end $$;
 
 reset role;
 rollback;
-
-\echo 'ALL RLS PROBES PASSED (transaction rolled back; no data persisted)'

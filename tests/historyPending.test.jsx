@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import HistoryExperience from '../src/product/HistoryExperience'
 import { enqueuePendingWorkout } from '../src/product/pendingSync'
-import { buildWorkoutGraph } from '../src/product/workoutDraft'
+import { buildWorkoutGraph, readDraft, writeDraft } from '../src/product/workoutDraft'
+
+vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
 
 const { useAuth } = vi.hoisted(() => ({ useAuth: vi.fn() }))
 vi.mock('../src/context/AuthContext', () => ({ useAuth }))
@@ -165,5 +167,60 @@ describe('HistoryExperience — offline (pending) workouts', () => {
 
     expect(screen.queryByText('Pull Day')).toBeNull()
     expect(screen.queryByText(/100 kg/)).toBeNull()
+  })
+
+  it('asks for confirmation before repeating a workout when an active draft already has logged sets', async () => {
+    queueWorkout({ labels: { 'ex-bench': { name: 'Barbell Bench Press', muscle_group: 'Chest' } } })
+    writeDraft(USER, {
+      phase: 'active',
+      activeIndex: 0,
+      startedAt: Date.now(),
+      graphId: 'active-1',
+      title: 'Existing Pull',
+      planNotes: '',
+      sessionExercises: [{
+        id: 'se-existing',
+        exercise: { id: 'ex-row', name: 'Barbell Row', muscle_group: 'Back' },
+        sets: [{ id: 's-done', weight_kg: '50', reps: '10', completed: true }],
+      }],
+    })
+
+    render(<HistoryExperience />)
+    await screen.findByText('March 4')
+    fireEvent.click(screen.getByRole('button', { name: /Push Day/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Repeat workout/i }))
+
+    expect(await screen.findByRole('alertdialog', { name: /Add to your current workout\?/i })).toBeTruthy()
+    expect(readDraft(USER)?.sessionExercises.map((e) => e.exercise.id)).toEqual(['ex-row'])
+  })
+
+  it('sorts remote session sets by set_number when expanded', async () => {
+    fetchSessionPage.mockResolvedValueOnce([{
+      id: 'sess-sorted',
+      date: '2026-03-05T10:00:00.000Z',
+      split_type: 'custom',
+      split_day: 'Upper',
+      duration_minutes: 40,
+      notes: '',
+      session_exercises: [{
+        id: 'se-1',
+        order_index: 0,
+        notes: null,
+        rest_seconds: 90,
+        exercises: { id: 'ex-bench', name: 'Barbell Bench Press', muscle_group: 'Chest' },
+        sets: [
+          { id: 's2', set_number: 2, weight_kg: 80, reps: 5, completed: true },
+          { id: 's1', set_number: 1, weight_kg: 60, reps: 8, completed: true },
+        ],
+      }],
+    }])
+
+    render(<HistoryExperience />)
+    await screen.findByText('March 5')
+    fireEvent.click(screen.getByRole('button', { name: /Upper/i }))
+
+    const heading = await screen.findByRole('heading', { name: 'Barbell Bench Press' })
+    const summaryText = heading.parentElement.querySelector('p').textContent
+    expect(summaryText.indexOf('60 kg × 8')).toBeLessThan(summaryText.indexOf('80 kg × 5'))
   })
 })

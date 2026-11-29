@@ -20,7 +20,8 @@ const ALLOW_RUN = process.env.ALLOW_RLS_PROBE === '1';
 
 // A production host would be catastrophic here even with rollback, because the probe
 // temporarily creates auth.users rows. Refuse anything that is not obviously local/test.
-const looksDisposable = !/(prod|live)/i.test(DB_URL);
+const ALLOW_REMOTE = process.env.ALLOW_REMOTE_DISPOSABLE_RLS === '1';
+const looksDisposable = !/(prod|live)/i.test(DB_URL) && (ALLOW_REMOTE || !/(\.supabase\.co|\.pooler\.supabase\.com)/i.test(DB_URL));
 
 test('cross-user RLS: user B cannot read, modify or delete user A', async (t) => {
   if (!DB_URL) {
@@ -72,7 +73,7 @@ test('the probe never points at production by default', () => {
   // Nothing in the repo may hardcode a production database URL for tests.
   const url = DB_URL;
   assert.ok(
-    !url || /localhost|127\.0\.0\.1|\/pg\/(meta|postgres|utils)|supabase\.co$/i.test(url),
+    !url || /localhost|127\.0\.0\.1|\/pg\/(meta|postgres|utils)|supabase\.co(?::\d+)?(?:\/|$)/i.test(url) || ALLOW_REMOTE,
     'the RLS probe must only ever target a local or explicitly disposable database',
   );
 });

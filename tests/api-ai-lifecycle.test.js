@@ -30,6 +30,7 @@ async function call(handler, body, token = 'good') {
 
 let clientOptions;
 let createPayloads;
+let createOptions;
 let replies;
 let catalogError;
 let logged;
@@ -38,6 +39,7 @@ const savedEnv = {};
 function installDeps() {
   clientOptions = [];
   createPayloads = [];
+  createOptions = [];
   replies = [];
   catalogError = null;
   logged = [];
@@ -63,11 +65,12 @@ function installDeps() {
     createAiClient: (options) => {
       clientOptions.push(options);
       return {
-        chat: { completions: { create: async (payload) => {
+        chat: { completions: { create: async (payload, reqOptions = {}) => {
           createPayloads.push(payload);
+          createOptions.push(reqOptions);
           const next = replies.shift();
           if (next instanceof Error) throw next;
-          if (typeof next === 'function') return next(payload);
+          if (typeof next === 'function') return next(payload, reqOptions);
           return { choices: [{ message: { content: next } }] };
         } } },
       };
@@ -121,11 +124,12 @@ test('a failing provider is called at most once per parse attempt', async () => 
 });
 
 // ---------- cancellable, non-orphaned provider work ----------
-test('parse-workout passes an AbortSignal so provider work can be cancelled', async () => {
+test('parse-workout passes an AbortSignal in SDK request options so provider work can be cancelled', async () => {
   replies.push(JSON.stringify({ split: 'Pull', exercises: [{ name: 'Barbell Row', sets: [{ weight_kg: 60, reps: 8 }] }] }));
   await call(parseWorkout, { rawText: 'Row 60kg x 8' });
-  assert.ok(createPayloads[0].signal, 'provider request must receive an AbortSignal');
-  assert.equal(typeof createPayloads[0].signal.addEventListener, 'function');
+  assert.equal(createPayloads[0].signal, undefined, 'signal must not be serialized into JSON body');
+  assert.ok(createOptions[0].signal, 'provider request options must receive an AbortSignal');
+  assert.equal(typeof createOptions[0].signal.addEventListener, 'function');
 });
 
 test('parse-workout aborts provider work on timeout instead of racing a leaked timer', async () => {
@@ -142,10 +146,10 @@ test('parse-workout aborts provider work on timeout instead of racing a leaked t
     consumeRequestQuota: async () => ({ allowed: true, retryAfterSeconds: 5, unavailable: false }),
     loadAthleteContext: async () => ({}),
     createAiClient: () => ({
-      chat: { completions: { create: (payload) => {
-        observed = payload.signal;
+      chat: { completions: { create: (_payload, options = {}) => {
+        observed = options.signal;
         return new Promise((resolve, reject) => {
-          payload.signal.addEventListener('abort', () => {
+          options.signal.addEventListener('abort', () => {
             const error = new Error('The operation was aborted');
             error.name = 'AbortError';
             reject(error);

@@ -125,4 +125,32 @@ describe('NutritionExperience — food scan cancellation', () => {
     fireEvent.click(scanButton())
     await waitFor(() => expect(isDisabled(scanButton())).toBe(false), { timeout: 4000 })
   })
+
+  it('rejects non-numeric macro strings like "30g" instead of coercing them to 0 and saving', async () => {
+    renderNutrition()
+    const nameInput = await screen.findByPlaceholderText(/Greek yogurt bowl/i)
+    const caloriesInput = screen.getByLabelText(/Calories/i)
+    const proteinInput = screen.getByLabelText(/Protein/i)
+    fireEvent.change(nameInput, { target: { value: 'Oatmeal' } })
+    fireEvent.change(caloriesInput, { target: { value: '350' } })
+    fireEvent.change(proteinInput, { target: { value: '30g' } })
+    fireEvent.submit(nameInput.closest('form'))
+
+    expect(await screen.findByText(/valid numeric, non-negative macro values/i)).toBeTruthy()
+  })
+
+  it('rejects malformed scan objects lacking macro ranges instead of throwing or rendering [object Object]', async () => {
+    globalThis.fetch = vi.fn(() => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ text: 'bad', macros: { detectedFoods: ['Mystery'], confidence: 'High' } }),
+    }))
+
+    renderNutrition()
+    await uploadPhoto()
+    fireEvent.click(scanButton())
+
+    expect(await screen.findByText(/could not turn that photo into a usable estimate/i)).toBeTruthy()
+    expect(document.body.textContent).not.toContain('[object Object]')
+  })
 })

@@ -108,4 +108,22 @@ describe('useChatThread — persistence still works within one account', () => {
     await waitFor(() => expect(result.current.messages.some((m) => m.error)).toBe(true));
     expect(storedText(KEY_A)).not.toContain('provider exploded');
   })
+
+  it('never leaks an aborted in-flight error bubble into the next account on account switch', async () => {
+    let rejectInflight;
+    post.mockImplementationOnce((_path, _body, { signal }) => new Promise((_res, rej) => {
+      rejectInflight = rej;
+      signal.addEventListener('abort', () => rej(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+    }));
+
+    const { result, rerender } = hookWith(KEY_A);
+    act(() => { void result.current.ask('secret A question'); });
+
+    await act(async () => { rerender({ storageKey: KEY_B }); });
+    rejectInflight?.(new Error('network abort'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(result.current.messages).toHaveLength(0);
+    expect(storedText(KEY_B)).not.toContain('secret A question');
+  })
 })

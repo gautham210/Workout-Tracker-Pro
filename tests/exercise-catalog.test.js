@@ -58,3 +58,18 @@ test('no exercise artwork depends on a remote URL', () => {
     assert.doesNotMatch(read(path), /https?:\/\/(?!www\.w3\.org)/, path);
   }
 });
+
+test('variations do not false-match distinct canonical movements via substring fallback', () => {
+  assert.equal(findCatalogExercise('Goblet Squat'), null);
+  assert.equal(findCatalogExercise('Nordic Hamstring Curls'), null);
+  assert.equal(findCatalogExercise('Walking Lunge'), null);
+  assert.equal(findCatalogExercise('Lying Leg Raise'), null);
+});
+
+test('movement pattern inference prioritizes curl/fly/extension over incline/overhead modifiers', () => {
+  assert.equal(resolveExercise({ name: 'Incline Dumbbell Curl' }).movement_pattern, 'curl');
+  assert.equal(
+    resolveExercise({ name: 'Barbell Bench Press', visual_key: 'barbell-bench-press' }).movement_pattern,
+    'horizontal_press',
+  );
+});

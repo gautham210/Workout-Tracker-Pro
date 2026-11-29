@@ -105,7 +105,8 @@ test('legacy scripts cannot define a security definer function without search_pa
   for (const name of readdirSync(LEGACY).filter((f) => f.endsWith('.sql'))) {
     const sql = read(LEGACY, name);
     const guardIndex = sql.indexOf('This script is superseded by');
-    const guarded = guardIndex !== -1 && sql.indexOf('RAISE EXCEPTION') < sql.length;
+    const raiseIndex = sql.indexOf('RAISE EXCEPTION');
+    const guarded = guardIndex !== -1 && raiseIndex !== -1 && raiseIndex < guardIndex + 400;
     assert.ok(guarded, `supabase/legacy/${name} lost its execution guard`);
   }
 });
