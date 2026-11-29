@@ -19,8 +19,8 @@ Status describes evidence, not production certification. Existing routes are pre
 | Athlete | AthleteSpaceExperience /community | profile | Private statistics; runtime UNVERIFIED |
 | Settings | ProfileExperience /settings, /profile | settings.tsx | Preferences/signout; runtime UNVERIFIED |
 | Offline queue | pendingSync.js | db.ts, sync.ts | In-flight edit race BROKEN at baseline |
-| Complete CSV export | No first-class flow located | No first-class flow located | MISSING |
-| Strong/Hevy CSV import | Natural language parser is not CSV importer | Same distinction | MISSING |
+| Complete CSV export | Settings data export panel; authenticated paginated CSV ZIP + manifest | No first-class native export | Web unit/UI and one authenticated non-production download verified; native MISSING |
+| Strong/Hevy CSV import | Settings preview, mapping and confirmation behind `VITE_ENABLE_CSV_IMPORT`; safe commit waits for insert-only RPC | No native CSV import | Parser/UI/isolated PostgreSQL verified; default production gate is off because remote RPC is unapplied and live commit NOT VERIFIED/BLOCKED |
 
 Server contracts: authenticated ai-chat, parse-workout, parse-food; canonical SQL
 and later migrations define workout graph RPC, ownership policies, quotas, athlete

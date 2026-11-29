@@ -2,7 +2,7 @@
 
 A production-grade, mobile-first fitness tracking, strength analytics, nutrition journal, and AI coaching platform. Workout Tracker Pro ships as a **Vite / React 19 web application** and an **offline-first Expo SDK 57 / React Native mobile application**, powered by a unified **Supabase PostgreSQL** backend and a suite of secure **Vercel Serverless Functions**.
 
-> **Branch Note:** `main` represents the verified production release. Active development and feature branches are merged via PRs.
+> **Branch & Release Note:** `main` represents the production release branch. Feature and hardening work on `codex/competitive-data-ownership` targets an **isolated staging** review environment first; keep `VITE_ENABLE_CSV_IMPORT=false` and stage migrations separately until staging RLS, API, browser, and mobile device sign-off are complete.
 
 ---
 
@@ -22,7 +22,7 @@ A production-grade, mobile-first fitness tracking, strength analytics, nutrition
   - [Environment Variables](#environment-variables)
 - [Testing & Quality Verification](#testing--quality-verification)
 - [Security & Privacy Engineering](#security--privacy-engineering)
-- [Production Deployment](#production-deployment)
+- [Staging vs Production Deployment](#staging-vs-production-deployment)
 
 ---
 
@@ -67,6 +67,11 @@ A production-grade, mobile-first fitness tracking, strength analytics, nutrition
 - **Body Metrics Tracking:** Log bodyweight with moving averages, body fat percentage, lean mass, BMI, BMR (Mifflin-St Jeor), and activity-adjusted TDEE.
 - **Honest Athlete Space:** Highlights authentic personal milestones, strength standards, and volume tiers without fake social feeds.
 
+### 7. CSV Export & Gated Competitor CSV Import (Data Portability)
+- **Full Account Data Export:** Users can export complete training history, exercises, sets, nutrition logs, and body metrics via `shared/dataExport.js` and `DataExportPanel.jsx` with formula-injection neutralization.
+- **Competitor Workout CSV Import (`shared/workoutCsvImport.js`):** Parses English Strong (including Strong 6.2 Imperial `Weight (lbs)` / `Distance (miles)`) and Hevy CSVs on-device, preserves notes and warm-up/drop/failure markers, maps movements to the canonical exercise catalog, checks duplicates safely, and commits atomically per workout via the proposed insert-only `import_workout_graph` RPC (`supabase/proposed/20261022000000_insert_only_workout_import.sql`).
+- **Fail-Closed Flag:** CSV import UI stays disabled (`VITE_ENABLE_CSV_IMPORT=false`) until the insert-only RPC is applied and verified in an isolated staging Supabase project.
+
 ---
 
 ## System Architecture
@@ -107,10 +112,12 @@ Workout Tracker Pro/
 │   └── lib/                      # SQLite DB, outbox sync engine, SecureStore auth, analytics
 │
 ├── shared/                       # Cross-platform single source of truth (Web, Mobile, API)
-│   ├── exerciseCatalog.js        # 27 canonical exercises, aliases, muscles, movement patterns
+│   ├── exerciseCatalog.js        # Canonical exercises, aliases, muscles, movement patterns
 │   ├── exerciseCatalog.d.ts      # TypeScript definitions for catalog entries
-│   ├── exerciseScenes.js         # 20 vector SVG movement pattern illustrations
+│   ├── exerciseScenes.js         # Vector SVG movement pattern illustrations
 │   ├── exerciseScenes.d.ts       # TypeScript definitions for vector illustrations
+│   ├── dataExport.js             # User data export serialization (JSON / CSV)
+│   ├── workoutCsvImport.js       # Multi-format CSV workout parser & normalizer (+ .d.ts)
 │   └── exercise-art/             # Bundled, high-resolution exercise photography JPEGs
 │
 ├── api/                          # Vercel Serverless Functions
@@ -126,11 +133,12 @@ Workout Tracker Pro/
 ├── supabase/                     # Database layer
 │   ├── migrations/               # Canonical, idempotent schema migrations
 │   ├── pending/                  # Staged least-privilege role hardening migrations
+│   ├── proposed/                 # Proposed RPC & schema hardening migrations (apply deliberately)
 │   └── legacy/                   # Superseded historical SQL (do not run)
 │
-├── tests/                        # Automated Test Suites (162 total tests)
-│   ├── *.test.js                 # Node:test unit and integration suites (128 tests)
-│   ├── *.test.jsx                # Vitest + Testing Library behavioural UI suites (34 tests)
+├── tests/                        # Automated Test Suites (229 passing + 1 skipped live-DB probe)
+│   ├── *.test.js                 # Node:test unit and integration suites (173 passing, 1 skipped)
+│   ├── *.test.jsx                # Vitest + Testing Library behavioural UI suites (56 passing)
 │   └── support/                  # In-memory database and provider mocks
 │
 └── .github/workflows/ci.yml      # GitHub Actions CI matrix (Web, Mobile, Audit, Secrets)
@@ -212,19 +220,19 @@ supabase/migrations/
 ```
 
 ### Key Security & Schema Patterns
-- **Strict Row Level Security (RLS):** Every user table (`workout_sessions`, `session_exercises`, `sets`, `bodyweight_logs`, `nutrition_logs`, `athlete_profiles`, `api_rate_limits`) enforces RLS keyed to `auth.uid() = user_id`.
+- **Strict Row Level Security (RLS):** Every user table (`profiles`, `athlete_preferences`, `body_metrics_logs`, `nutrition_targets`, `food_entries`, `workout_sessions`, `session_exercises`, `sets`, `bodyweight_logs`, `api_rate_limits`) enforces RLS keyed to `auth.uid() = user_id` (or `id = auth.uid()` on `profiles`).
 - **Protected Exercise Catalog:** The `exercises` catalog is readable by authenticated users, but writable only by service roles.
 - **Search Path Pinning:** All `SECURITY DEFINER` functions explicitly set `SET search_path = public, pg_temp` to prevent search path hijacking.
 - **Public Execute Revocations:** Internal functions are revoked from `anon` and granted only to `authenticated` or internal execution contexts.
-- **Legacy Migrations:** Superseded and deprecated scripts are segregated in `supabase/legacy/` and should not be run. Staged least-privilege hardening scripts are stored in `supabase/pending/`.
+- **Legacy, Pending & Proposed Migrations:** Superseded scripts are segregated in `supabase/legacy/` and should not be run. Staged least-privilege scripts live in `supabase/pending/`, and proposed RPC/schema hardening scripts live in `supabase/proposed/`.
 
 ---
 
 ## UI & Design System (Liquid Glass & React Bits)
 
-Workout Tracker Pro features a modern, mobile-first design built with CSS variables, glassmorphism, and selective motion primitives:
+Workout Tracker Pro features a modern, mobile-first design built with CSS variables, restrained glassmorphism, and motion primitives respecting `prefers-reduced-motion`:
 
-- **Liquid Glass Aesthetic:** Deep dark background palettes (`#08090C`, `#0E1117`), translucent blurred surfaces (`backdrop-filter: blur(16px)`), micro-borders, and tactile interaction feedback.
+- **Light-Mode Liquid Glass Aesthetic:** Clean `#f8fafc` base surfaces, translucent blurred overlays (`backdrop-filter`) reserved for floating chrome (Dock, dialogs, sheets), `1.05` display heading rhythm, focus-trapped accessible sheets, and tactile interaction feedback.
 - **Count Up (`Counter`):** Restrained numerical momentum animations for volume, session counts, and consistency metrics.
 - **Dock:** Touch-optimized floating bottom navigation in `AppShell` with gesture-friendly tap zones.
 - **Glass Surface:** Performance-optimized top navigation header.
@@ -313,6 +321,7 @@ Workout Tracker Pro features a modern, mobile-first design built with CSS variab
 |---|---|---|
 | `VITE_SUPABASE_URL` | Web Client & API | Supabase project URL |
 | `VITE_SUPABASE_ANON_KEY` | Web Client & API | Supabase public anonymous key |
+| `VITE_ENABLE_CSV_IMPORT` | Web Client | Set to `true` only after the insert-only import RPC passes isolated two-user verification; default `false` |
 | `EXPO_PUBLIC_SUPABASE_URL` | Mobile App | Supabase project URL for Expo |
 | `EXPO_PUBLIC_SUPABASE_ANON_KEY` | Mobile App | Supabase public anonymous key for Expo |
 | `EXPO_PUBLIC_BACKEND_URL` | Mobile App | Origin hosting the `/api/*` serverless functions |
@@ -335,8 +344,8 @@ Workout Tracker Pro enforces comprehensive automated verification gates across u
 npm test
 
 # Run isolated suites
-npm run test:logic         # Node:test unit & integration tests (128 passing tests)
-npm run test:ui            # Vitest + Testing Library UI behavioural tests (34 passing tests)
+npm run test:logic         # Node:test unit, integration & PGlite RLS tests (173 passing, 1 skipped live probe)
+npm run test:ui            # Vitest + Testing Library UI behavioural tests (56 passing across 10 files)
 
 # Code hygiene & type verification
 npm run lint               # ESLint across root, web, and mobile
@@ -347,18 +356,18 @@ npm run build              # Vite web production build (validates chunking and a
 ```
 
 ### Test Coverage Highlights
-- **162 Automated Tests:** 128 logic tests in `tests/*.test.js` + 34 behavioral UI tests in `tests/*.test.jsx`.
+- **229 Passing Automated Tests (+1 skipped live remote probe):** 173 passing logic/integration tests in `tests/*.test.js` + 56 passing behavioral UI tests in `tests/*.test.jsx`.
 - **Cross-Account Privacy Tests:** Verifies that session switches in `useChatThread` and local databases never leak private workout or conversation data across accounts.
 - **Offline History Graph Tests:** Asserts that queued offline workouts display real movement labels rather than empty placeholder states.
 - **Input Caret & Key Stability Tests:** Proves that editing movement names in Import review retains focus and preserves catalog linkages.
-- **WCAG Keyboard Accessibility Tests:** Validates that the HoldButton finishes on Space hold and Enter tap.
+- **WCAG Keyboard Accessibility Tests:** Validates that the HoldButton finishes on Space hold and Enter tap, and checks numeric validation and modal handling.
 - **Schema & Migrations Parity Tests:** Validates migration ledger integrity, repeatable execution, and RPC signature consistency.
 
 ### Continuous Integration (GitHub Actions)
 All pull requests and branch pushes run `.github/workflows/ci.yml`:
-1. **Web Job:** `npm run lint`, `npm test` (all 162 logic + UI tests), and `npm run build`.
-2. **Mobile Job:** Dependency verification, `npm run typecheck:mobile`, and `npm run lint`.
-3. **Dependency Audit Job:** `npm audit --omit=dev --audit-level=low` ensuring 0 production vulnerabilities.
+1. **Web Job:** `npm run lint`, `npm test` (229 passing + 1 skipped across logic + UI), and `npm run build`.
+2. **Mobile Job:** `npm ci --prefix mobile`, `npm run typecheck:mobile`, and `npm run lint`.
+3. **Dependency Audit Job:** Root `npm audit --omit=dev --audit-level=low` (`0` vulnerabilities). Note: inside `mobile/`, transitive Expo SDK 57 packages currently report `16` audit advisories (`8` moderate, `7` high, `1` critical); `mobile/package-lock.json` is kept intact for `npm ci` reproducibility until a dedicated Expo SDK upgrade pass.
 4. **Secret Scan Job:** Automated Gitleaks scan preventing committed credentials or keys.
 
 ---
@@ -374,24 +383,29 @@ All pull requests and branch pushes run `.github/workflows/ci.yml`:
 
 ---
 
-## Production Deployment
+## Staging vs Production Deployment
 
-### Web Application & Serverless API (Vercel)
-The repository is configured for automated Vercel deployment via `vercel.json`:
-- Deploys Vite production build to global Edge Network.
-- Serverless API routes in `api/` are assigned a 30-second execution limit.
-- Set environment variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `NVIDIA_API_KEY`, etc.) in the Vercel Project Settings.
+> [!IMPORTANT]
+> Keep staging and production isolated. Never point Vercel Preview deployments or local staging scripts at production Supabase credentials (`egefeiuyktelihsbbzyt`), and never enable `VITE_ENABLE_CSV_IMPORT=true` before staged migrations pass live verification.
 
-### Mobile Application (Expo Application Services / EAS)
-The mobile app is configured for EAS Build (`mobile/eas.json`):
-```bash
-cd mobile
+### 1. Isolated Staging Workflow
+1. Create or reset a dedicated disposable **Staging Supabase** project (never production `egefeiuyktelihsbbzyt`).
+2. Review and apply migrations in order: `supabase/migrations/` -> `supabase/pending/20260923000000_least_privilege_hardening.sql` -> `supabase/proposed/20261022000000_insert_only_workout_import.sql` -> `supabase/proposed/20261127000000_schema_and_metrics_hardening.sql`.
+3. Deploy the PR branch to a **Vercel Preview** environment wired to Staging Supabase variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `NVIDIA_API_KEY`, optional `OPENAI_API_KEY`, `ALLOWED_ORIGINS`).
+4. Run [`docs/release/STAGING_DEPLOYMENT_CHECKLIST.md`](docs/release/STAGING_DEPLOYMENT_CHECKLIST.md) (live RLS test, AI smoke tests, browser visual QA, physical mobile device offline/kill QA).
 
-# Preview build (internal testing)
-eas build --profile preview --platform android
-eas build --profile preview --platform ios
+### 2. Production Promotion (Vercel + EAS)
+Only promote after all gates in [`docs/release/PRODUCTION_RELEASE_CHECKLIST.md`](docs/release/PRODUCTION_RELEASE_CHECKLIST.md) are signed off:
+- **Web & Serverless API (Vercel):** Configured via `vercel.json` (Vite production build + `api/` Node functions with 30s limits and `microphone=(self)` `Permissions-Policy`). Configure environment variables in Vercel Project Settings -> Production.
+- **Mobile Application (EAS Build, `mobile/eas.json`):**
+  ```bash
+  cd mobile
 
-# Production store release
-eas build --profile production --platform all
-```
-Set `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_BACKEND_URL` in EAS Secrets or Environment variables.
+  # Preview build (internal testing)
+  eas build --profile preview --platform android
+  eas build --profile preview --platform ios
+
+  # Production store release
+  eas build --profile production --platform all
+  ```
+  Set `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_BACKEND_URL` in EAS Secrets or Environment variables.
