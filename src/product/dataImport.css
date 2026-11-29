@@ -1,0 +1,14 @@
+.data-import { overflow-wrap: anywhere; }
+.data-import fieldset { min-width: 0; border: 0; padding: 0; margin: 1.25rem 0; }
+.data-import legend, .data-import h3 { font-weight: 650; margin: 1rem 0; }
+.data-import label { display: grid; gap: .5rem; margin: 1rem 0; }
+.data-import input:not([type=checkbox]), .data-import select { width: 100%; min-width: 0; box-sizing: border-box; padding: .8rem; border: 1px solid var(--line, #ccd3dd); border-radius: .7rem; background: var(--surface, #fff); color: inherit; font: inherit; }
+.data-import details { padding: .85rem 0; border-bottom: 1px solid var(--line, #ccd3dd); }
+.data-import summary { cursor: pointer; padding: .4rem 0; }
+.data-import .import-confirm { display: flex; align-items: flex-start; gap: .75rem; }
+.data-import .import-confirm input { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; }
+.data-import button { margin: .5rem .5rem .5rem 0; }
+.data-import .import-records { max-height: 28rem; overflow: auto; overscroll-behavior: contain; }
+.data-import .import-records article { padding: 1rem 0; border-bottom: 1px solid var(--line, #ccd3dd); }
+.data-import small { display: block; white-space: pre-wrap; }
+.data-import :focus-visible { outline: 3px solid #007aff; outline-offset: 3px; }

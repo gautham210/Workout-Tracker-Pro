@@ -1,0 +1,4 @@
+Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps,Distance,Seconds,Notes,Workout Notes,RPE
+2026-01-05 17:00:00,Upper A,45m,Bench Press,1,0,10,0,0,"Unicode தமிழ், café",Synthetic fixture only,7
+2026-01-05 17:00:00,Upper A,45m,Bench Press,2,60,8,0,0,,Synthetic fixture only,8
+2026-01-06 17:00:00,Upper B,30m,Bench Press,1,65,6,0,0,,,8
