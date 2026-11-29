@@ -23,12 +23,20 @@ export function buildExercise(exercise, plan = {}) {
     rir: plan.rir === null || plan.rir === undefined ? '' : String(plan.rir),
     is_warmup: plan.warmup === true,
   }));
-  return { exercise, plannedRestSeconds: Number(plan.restSeconds) || DEFAULT_REST_SECONDS, planNotes: plan.notes || null, notes: '', sets };
+  return {
+    id: plan.id || newId(),
+    exercise,
+    plannedRestSeconds: Number(plan.restSeconds) || DEFAULT_REST_SECONDS,
+    planNotes: plan.notes || null,
+    notes: '',
+    sets,
+  };
 }
 
 export function normaliseSessionExercise(item) {
   if (!item?.exercise?.id) return null;
   return {
+    ...(item.id ? { id: item.id } : {}),
     exercise: item.exercise,
     plannedRestSeconds: Number(item.plannedRestSeconds) || DEFAULT_REST_SECONDS,
     planNotes: item.planNotes || null,
@@ -68,6 +76,7 @@ export function parseDraft(raw, userId) {
       graphId: typeof draft.graphId === 'string' && draft.graphId ? draft.graphId : null,
       title: typeof draft.title === 'string' && draft.title.trim() ? draft.title.trim().slice(0, 100) : null,
       planNotes: draft.planNotes || null,
+      restEndsAt: Number.isFinite(Number(draft.restEndsAt)) && Number(draft.restEndsAt) > 0 ? Number(draft.restEndsAt) : null,
       sessionExercises,
     };
   } catch { return null; }
@@ -81,12 +90,23 @@ export function readDraft(userId, storage = defaultStorage()) {
 /** Returns false (instead of throwing) when storage is full or blocked. */
 export function writeDraft(userId, draft, storage = defaultStorage()) {
   if (!userId || !storage) return false;
-  try { storage.setItem(draftKey(userId), JSON.stringify({ ...draft, userId, savedAt: Date.now() })); return true; } catch { return false; }
+  try {
+    storage.setItem(draftKey(userId), JSON.stringify({ ...draft, userId, savedAt: Date.now() }));
+    if (typeof window !== 'undefined' && storage === globalThis.localStorage) {
+      window.dispatchEvent(new Event('wtp:draft-changed'));
+    }
+    return true;
+  } catch { return false; }
 }
 
 export function clearDraft(userId, storage = defaultStorage()) {
   if (!userId || !storage) return;
-  try { storage.removeItem(draftKey(userId)); } catch { /* cache cleanup is non-critical */ }
+  try {
+    storage.removeItem(draftKey(userId));
+    if (typeof window !== 'undefined' && storage === globalThis.localStorage) {
+      window.dispatchEvent(new Event('wtp:draft-changed'));
+    }
+  } catch { /* cache cleanup is non-critical */ }
 }
 
 /** True when merging should ask first: a workout is running or sets are already logged. */
@@ -118,7 +138,20 @@ export function applyToDraft(userId, incoming, { title = null, notes = null, sta
   return { ...merged, saved, draft: next };
 }
 
-export const setVolume = (set) => (set.completed && !set.is_warmup ? (Number(set.weight_kg) || 0) * (Number(set.reps) || 0) : 0);
+export function isValidCompletedSetInput(weightRaw, repsRaw) {
+  const weightText = weightRaw === '' || weightRaw === null || weightRaw === undefined ? '0' : String(weightRaw).trim();
+  const repsText = repsRaw === '' || repsRaw === null || repsRaw === undefined ? '' : String(repsRaw).trim();
+  if (!weightText || !repsText) return false;
+  const weight = Number(weightText);
+  const reps = Number(repsText);
+  return Number.isFinite(weight) && weight >= 0 && weight <= 1000 && Number.isInteger(reps) && reps >= 1 && reps <= 500;
+}
+
+export const setVolume = (set) => (
+  set.completed && !set.is_warmup && isValidCompletedSetInput(set.weight_kg, set.reps)
+    ? (Number(set.weight_kg) || 0) * Number(set.reps)
+    : 0
+);
 export const totalVolume = (exercises = []) => exercises.reduce((sum, item) => sum + item.sets.reduce((inner, set) => inner + setVolume(set), 0), 0);
 export const workingSetCount = (exercises = []) => exercises.reduce((sum, item) => sum + item.sets.filter((set) => set.completed && !set.is_warmup).length, 0);
 
@@ -129,25 +162,27 @@ export function splitDayLabel(title, fallback = 'Custom') {
 }
 
 /**
- * Builds the sync_workout_graph payload. Only completed sets with reps >= 1 are sent.
+ * Builds the sync_workout_graph payload. Only completed sets within DB bounds (0..1000kg, 1..500 reps) are sent.
  * Returns null when nothing is sendable. `graphId` must stay stable across retries.
  */
-export function buildWorkoutGraph({ graphId, exercises, startedAt, title, fallbackTitle, now = Date.now() }) {
+export function buildWorkoutGraph({ graphId, exercises, startedAt, title, fallbackTitle, notes = '', now = Date.now() }) {
   const sendable = exercises.map((item, orderIndex) => {
-    const sets = item.sets.filter((set) => set.completed && Number(set.reps) >= 1 && Number(set.weight_kg || 0) >= 0).map((set, index) => ({
-      id: set.id, set_number: index + 1, weight_kg: Number(set.weight_kg) || 0, reps: Math.floor(Number(set.reps)), completed: true,
+    const sets = item.sets.filter((set) => set.completed && isValidCompletedSetInput(set.weight_kg, set.reps)).map((set, index) => ({
+      id: set.id, set_number: index + 1, weight_kg: Number(set.weight_kg || 0), reps: Number(set.reps), completed: true,
       rpe: integerOrNull(set.rpe), rir: integerOrNull(set.rir), is_warmup: set.is_warmup === true, notes: set.notes ? String(set.notes).slice(0, 500) : null,
     }));
+    const noteText = item.notes || item.planNotes || '';
     return {
       id: item.id || null, exercise_id: item.exercise.id, order_index: orderIndex,
-      notes: item.notes ? String(item.notes).slice(0, 500) : null, rest_seconds: Number(item.plannedRestSeconds) || null, sets,
+      notes: noteText ? String(noteText).slice(0, 500) : null, rest_seconds: Number(item.plannedRestSeconds) || null, sets,
     };
   }).filter((item) => item.sets.length);
   if (!sendable.length) return null;
   const day = splitDayLabel(title, fallbackTitle);
   const start = startedAt ?? now;
+  const cleanNotes = typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 4000) : '';
   return {
-    id: graphId, is_finished: true, date: new Date(start).toISOString(), split_type: 'custom', split_day: day, notes: '',
+    id: graphId, is_finished: true, date: new Date(start).toISOString(), split_type: 'custom', split_day: day, notes: cleanNotes,
     duration_minutes: Math.max(1, Math.round((now - start) / 60_000)),
     exercises: sendable.map((item, index) => ({ ...item, id: item.id || deterministicExerciseId(graphId, index) })),
   };

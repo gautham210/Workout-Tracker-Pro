@@ -119,24 +119,31 @@ const RANGES: { field: keyof MetricsForm; label: string; min: number; max: numbe
   { field: 'hips_cm', label: 'Hips', min: 40, max: 250, unit: 'cm' },
 ];
 
-/** Returns a map of field -> message. Height is required (matching web); every other numeric field is optional. */
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/** Returns a map of field -> message. At least one weight, height, or circumference measurement is required. */
 export function validateMetricsForm(form: MetricsForm): Partial<Record<keyof MetricsForm, string>> {
   const errors: Partial<Record<keyof MetricsForm, string>> = {};
+  let hasAnyMetric = false;
   for (const r of RANGES) {
     const parsed = parseField(form[r.field] as string);
-    if (parsed.empty) {
-      if (r.field === 'height_cm') errors[r.field] = 'Height is required to calculate estimates.';
-      continue;
-    }
+    if (parsed.empty) continue;
+    if (['weight_kg', 'height_cm', 'waist_cm', 'neck_cm', 'chest_cm', 'hips_cm'].includes(r.field)) hasAnyMetric = true;
     if (!Number.isFinite(parsed.value) || (parsed.value as number) < r.min || (parsed.value as number) > r.max) {
       errors[r.field] = `${r.label} must be between ${r.min} and ${r.max} ${r.unit}.`;
     } else if (r.integer && !Number.isInteger(parsed.value)) {
       errors[r.field] = `${r.label} must be a whole number.`;
     }
   }
+  if (!hasAnyMetric) errors.weight_kg = 'Enter at least a weight, height, or measurement.';
   const waist = parseField(form.waist_cm).value; const neck = parseField(form.neck_cm).value;
   if (waist && neck && !errors.waist_cm && !errors.neck_cm && waist <= neck) errors.neck_cm = 'Neck should be smaller than waist.';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(form.logged_at) || Number.isNaN(Date.parse(form.logged_at))) errors.logged_at = 'Use a date like 2026-03-27.';
+  if (!isValidIsoDate(form.logged_at)) errors.logged_at = 'Use a valid date like 2026-03-27.';
   else if (form.logged_at > todayDateKey()) errors.logged_at = 'The date cannot be in the future.';
   return errors;
 }

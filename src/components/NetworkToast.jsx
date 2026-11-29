@@ -11,17 +11,18 @@ import { useAuth } from '../context/AuthContext';
  */
 export default function NetworkToast({ supabaseError }) {
   const { refreshProfile } = useAuth();
-  const [isOnline,     setIsOnline]     = useState(navigator.onLine);
-  const [showBack,     setShowBack]     = useState(false);
-  const [dismissed,   setDismissed]    = useState(false);
-  const [retrying,    setRetrying]      = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [showBack, setShowBack] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const backTimerRef = useRef(null);
 
   useEffect(() => {
-    const handleOnline  = () => {
+    const handleOnline = () => {
       setIsOnline(true);
       setDismissed(false);
       setShowBack(true);
+      refreshProfile?.().catch(() => {});
       clearTimeout(backTimerRef.current);
       backTimerRef.current = setTimeout(() => setShowBack(false), 3000);
     };
@@ -31,102 +32,66 @@ export default function NetworkToast({ supabaseError }) {
       setDismissed(false);
     };
 
-    window.addEventListener('online',  handleOnline);
+    window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
-      window.removeEventListener('online',  handleOnline);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       clearTimeout(backTimerRef.current);
     };
-  }, []);
+  }, [refreshProfile]);
 
   const handleRetry = async () => {
     setRetrying(true);
     try {
-      // Same-origin lightweight reachability check; no third-party probes.
-      if (!navigator.onLine) throw new Error('offline');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) throw new Error('offline');
       await fetch('/site.webmanifest', { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(4000) });
-      console.log('[NETWORK] Manual retry successful. Syncing profile.');
-      await refreshProfile();
+      await refreshProfile?.();
       setDismissed(true);
     } catch (err) {
-      console.error('[NETWORK] Manual reconnect probe failed:', err.message);
+      console.error('[NETWORK] Manual reconnect probe failed:', err?.message);
     } finally {
       setRetrying(false);
     }
   };
 
-  // "Back online" flash — brief green confirmation
   if (showBack) {
     return (
-      <div style={{
-        position: 'fixed', bottom: 'calc(80px + env(safe-area-inset-bottom, 0px))',
-        left: '50%', transform: 'translateX(-50%)',
-        background: 'rgba(255,255,255,0.84)', border: '1px solid rgba(52,199,89,0.34)',
-        color: '#30D158', borderRadius: '100px', padding: '10px 20px',
-        display: 'flex', alignItems: 'center', gap: '8px',
-        fontWeight: '700', fontSize: '14px', zIndex: 9999,
-        backdropFilter: 'blur(16px)', whiteSpace: 'nowrap',
-        animation: 'slideUp 0.3s cubic-bezier(0.2,0.8,0.2,1) forwards',
-      }}>
-        <style>{`@keyframes slideUp { from { opacity:0; transform:translateX(-50%) translateY(10px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }`}</style>
-        <Wifi size={16} /> Back online
+      <div className="network-toast is-online" role="status" aria-live="polite">
+        <Wifi size={16} aria-hidden="true" />
+        <span>Back online</span>
       </div>
     );
   }
 
-  // Offline banner — persistent
   if (!isOnline && !dismissed) {
     return (
-      <div style={{
-        position: 'fixed', bottom: 'calc(80px + env(safe-area-inset-bottom, 0px))',
-        left: '16px', right: '16px',
-        background: 'rgba(255,255,255,0.88)', border: '1px solid rgba(255,159,10,0.35)',
-        borderRadius: '16px', padding: '14px 18px',
-        display: 'flex', alignItems: 'center', gap: '12px',
-        zIndex: 9999, backdropFilter: 'blur(20px)',
-        animation: 'slideUp 0.3s cubic-bezier(0.2,0.8,0.2,1) forwards',
-      }}>
-        <WifiOff size={18} color="#FF9F0A" style={{ flexShrink: 0 }} />
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: '800', fontSize: '14px', color: '#FF9F0A' }}>No Internet Connection</div>
-          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', fontWeight: '500' }}>Your workout data is saved locally.</div>
+      <div className="network-toast is-offline" role="status" aria-live="polite">
+        <WifiOff size={18} color="#d97706" aria-hidden="true" />
+        <div className="network-toast-copy">
+          <strong>No Internet Connection</strong>
+          <span>Your workout data is saved locally.</span>
         </div>
-        <button
-          onClick={() => setDismissed(true)}
-          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px', color: 'var(--text-secondary)', flexShrink: 0 }}
-        >
+        <button type="button" className="network-toast-close" aria-label="Dismiss offline notification" onClick={() => setDismissed(true)}>
           <X size={16} />
         </button>
       </div>
     );
   }
 
-  // Supabase error banner (online but Supabase unreachable)
-  if (isOnline && supabaseError === 'network' && !dismissed) {
+  if (isOnline && (supabaseError === 'network' || supabaseError === 'offline') && !dismissed) {
     return (
-      <div style={{
-        position: 'fixed', bottom: 'calc(80px + env(safe-area-inset-bottom, 0px))',
-        left: '16px', right: '16px',
-        background: 'rgba(255,255,255,0.88)', border: '1px solid rgba(255,69,58,0.3)',
-        borderRadius: '16px', padding: '14px 18px',
-        display: 'flex', alignItems: 'center', gap: '12px',
-        zIndex: 9999, backdropFilter: 'blur(20px)',
-      }}>
-        <WifiOff size={18} color="var(--error-color)" style={{ flexShrink: 0 }} />
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: '800', fontSize: '14px', color: 'var(--error-color)' }}>Server Unreachable</div>
-          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', fontWeight: '500' }}>Could not connect to database.</div>
+      <div className="network-toast is-error" role="alert">
+        <WifiOff size={18} color="#d92d20" aria-hidden="true" />
+        <div className="network-toast-copy">
+          <strong>Server Unreachable</strong>
+          <span>Could not connect to database.</span>
         </div>
-        <button
-          onClick={handleRetry}
-          disabled={retrying}
-          style={{ background: 'rgba(255,69,58,0.15)', border: '1px solid rgba(255,69,58,0.3)', borderRadius: '10px', color: 'var(--error-color)', padding: '7px 12px', fontSize: '12px', fontWeight: '800', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
-        >
-          {retrying ? <RefreshCw size={12} style={{ animation: 'spinKey 1s linear infinite' }} /> : <RefreshCw size={12} />}
-          Retry
+        <button type="button" className="network-toast-retry" onClick={handleRetry} disabled={retrying}>
+          <RefreshCw size={12} className={retrying ? 'spin' : undefined} aria-hidden="true" />
+          {retrying ? 'Retrying…' : 'Retry'}
         </button>
-        <button onClick={() => setDismissed(true)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px', color: 'var(--text-secondary)', flexShrink: 0 }}>
+        <button type="button" className="network-toast-close" aria-label="Dismiss server notification" onClick={() => setDismissed(true)}>
           <X size={16} />
         </button>
       </div>

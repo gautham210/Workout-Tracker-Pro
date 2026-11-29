@@ -47,22 +47,23 @@ export default function NutritionScreen() {
   const [scanning, setScanning] = useState(false);
   const [scanNotice, setScanNotice] = useState<{ message: string; retry: boolean } | null>(null);
   const lastSource = useRef<'camera' | 'library'>('camera');
-  const dayRef = useRef(day); dayRef.current = day;
 
   const load = useCallback(async () => {
     if (!user) return;
     try {
-      const [rows, t] = await Promise.all([fetchFoodEntriesForDay(user.id, dayRef.current), fetchTargets(user.id)]);
+      const [rows, t] = await Promise.all([fetchFoodEntriesForDay(user.id, day), fetchTargets(user.id)]);
       setEntries(rows); setTargets(t); setState('ready'); setError('');
     } catch (e) { setError(describeDataError(e, 'your meal journal')); setState('error'); }
-  }, [user]);
+  }, [user, day]);
 
-  useFocusEffect(useCallback(() => { load(); }, [load]));
-  useEffect(() => { setState((s) => (s === 'ready' ? s : 'loading')); load(); }, [day, load]);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const totals = useMemo(() => sumEntries(entries), [entries]);
   const isToday = sameDay(day, new Date());
-  const shift = (delta: number) => setDay((d) => { const n = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta); return n > new Date() ? d : n; });
+  const shift = (delta: number) => {
+    setState((s) => (s === 'ready' ? s : 'loading'));
+    setDay((d) => { const n = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta); return n > new Date() ? d : n; });
+  };
 
   const permissionHint = (what: string) => Alert.alert(`${what} access is off`, `Allow ${what.toLowerCase()} access for Workout Tracker Pro in Settings to scan meals. You can still log meals manually.`, [
     { text: 'Not now', style: 'cancel' }, { text: 'Open Settings', onPress: () => { Linking.openSettings().catch(() => undefined); } },
@@ -111,15 +112,18 @@ export default function NutritionScreen() {
     ]);
   }, [runScan]);
 
-  const openManual = () => { setAnalysis(null); setImageUri(null); setSaveError(null); setSheetOpen(true); };
+  const openManual = useCallback(() => { setAnalysis(null); setImageUri(null); setSaveError(null); setSheetOpen(true); }, []);
 
   useEffect(() => {
     if (!params.action) return;
-    setSection('journal');
-    if (params.action === 'scan') chooseSource();
-    if (params.action === 'manual') openManual();
-    router.setParams({ action: undefined });
-  }, [params.action]); // eslint-disable-line react-hooks/exhaustive-deps
+    const action = params.action;
+    queueMicrotask(() => {
+      setSection('journal');
+      if (action === 'scan') chooseSource();
+      if (action === 'manual') openManual();
+      router.setParams({ action: undefined });
+    });
+  }, [params.action, chooseSource, openManual, router]);
 
   const save = async (entry: NewFoodEntry) => {
     if (!user || saving) return;

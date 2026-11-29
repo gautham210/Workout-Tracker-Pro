@@ -15,7 +15,10 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.gautham210.workouttrackerpro"
+      "bundleIdentifier": "com.gautham210.workouttrackerpro",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -26,7 +29,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize",
-      "permissions": ["CAMERA"],
+      "permissions": ["CAMERA", "VIBRATE"],
       "package": "com.gautham210.workouttrackerpro"
     },
     "web": {
@@ -36,6 +39,7 @@
       "expo-router",
       "expo-status-bar",
       "expo-secure-store",
+      "expo-sqlite",
       [
         "expo-image-picker",
         {

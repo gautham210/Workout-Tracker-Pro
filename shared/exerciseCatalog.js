@@ -35,7 +35,13 @@ const records = [
   ['hanging-leg-raise', 'Hanging Leg Raise', ['hanging knee raise', 'leg raise'], 'hang_raise', 'Core', ['Pull-up bar'], 'intermediate', ['Lower abs', 'Hip flexors'], ['Avoid swinging.', 'Curl the pelvis up at the top.'], ['Using momentum'], null],
 ];
 
-export const normalizeExerciseName = (value) => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+export const normalizeExerciseName = (value) =>
+  String(value ?? '')
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
 
 export const EXERCISE_CATALOG = records.map(([key, name, aliases, pattern, group, equipment, difficulty, primary, cues, mistakes, photo]) => Object.freeze({
   key, name, aliases, pattern, group, equipment, difficulty, primary_muscles: primary, form_cues: cues, common_mistakes: mistakes, photo,
@@ -55,14 +61,30 @@ for (const entry of EXERCISE_CATALOG) {
 // Longest label first so "romanian deadlift" is never captured by "deadlift".
 const containmentOrder = [...byLabel.keys()].filter((label) => label.length >= 5).sort((a, b) => b.length - a.length);
 
-/** Exact name/alias match first, then the longest catalogue label contained in the name. */
+// Tokens that define a meaningfully different exercise variation; containment fallback must not
+// collapse e.g. "Goblet Squat" -> "Barbell Squat" or "Nordic Hamstring Curls" -> "Bicep Curl".
+const VARIATION_MODIFIERS = new Set([
+  'goblet', 'front', 'hack', 'zercher', 'sissy', 'sumo', 'split', 'nordic', 'preacher',
+  'concentration', 'spider', 'walking', 'reverse', 'curtsy', 'side', 'lying', 'seated',
+  'incline', 'decline', 'smith', 'machine', 'ez', 'hammer', 'pendlay', 'meadows',
+  'landmine', 'arnold', 'bayesian', 'cable', 'rope', 'single', 'bulgarian', 'romanian',
+  'stiff', 'jefferson', 'seal', 'pendulum', 'belt', 'box', 'hamstring', 'wrist',
+  'overhead', 'rear', 'lateral', 'chest', 'leg', 'arm',
+]);
+
+/** Exact name/alias match first, then the longest unambiguous catalogue label contained in the name. */
 export function findCatalogExercise(name) {
   const key = normalizeExerciseName(name);
   if (!key) return null;
   const exact = byLabel.get(key);
   if (exact) return exact;
   const padded = ` ${key} `;
-  const contained = containmentOrder.find((label) => padded.includes(` ${label} `));
+  const inputTokens = key.split(' ').filter(Boolean);
+  const contained = containmentOrder.find((label) => {
+    if (!padded.includes(` ${label} `)) return false;
+    const labelTokens = new Set(label.split(' ').filter(Boolean));
+    return !inputTokens.some((token) => !labelTokens.has(token) && VARIATION_MODIFIERS.has(token));
+  });
   return contained ? byLabel.get(contained) : null;
 }
 
@@ -76,13 +98,13 @@ export function inferMovementPattern(label, muscle) {
   if (/squat|leg press/.test(value)) return 'squat';
   if (/pull.?up|pulldown|chin.?up/.test(value)) return 'vertical_pull';
   if (/row|face pull/.test(value)) return 'horizontal_pull';
+  if (/curl/.test(value)) return 'curl';
+  if (/tricep|pushdown|extension|skull/.test(value)) return 'extension';
+  if (/fly|crossover|pec deck/.test(value)) return 'fly';
   if (/overhead|shoulder press|military/.test(value)) return 'vertical_press';
   if (/incline/.test(value)) return 'incline_press';
   if (/push.?up/.test(value)) return 'push_up';
-  if (/fly|crossover|pec deck/.test(value)) return 'fly';
   if (/press|dip/.test(value)) return 'horizontal_press';
-  if (/curl/.test(value)) return 'curl';
-  if (/tricep|pushdown|extension|skull/.test(value)) return 'extension';
   if (/raise|shrug/.test(value)) return 'raise';
   if (/hanging|leg raise/.test(value)) return 'hang_raise';
   if (/crunch|sit.?up/.test(value)) return 'crunch';
@@ -99,7 +121,8 @@ const list = (value) => (Array.isArray(value) ? value : []);
  */
 export function resolveExercise(exercise = {}) {
   const entry = findCatalogExercise(exercise.name);
-  const pattern = exercise.movement_pattern || exercise.visual_key || entry?.pattern || inferMovementPattern(exercise.name, exercise.muscle_group);
+  const validVisualKey = MOVEMENT_PATTERNS.includes(exercise.visual_key) ? exercise.visual_key : null;
+  const pattern = exercise.movement_pattern || validVisualKey || entry?.pattern || inferMovementPattern(exercise.name, exercise.muscle_group);
   const scene = MOVEMENT_PATTERNS.includes(pattern) ? pattern : inferMovementPattern(exercise.name, exercise.muscle_group);
   const own = (field, fallback) => (list(exercise[field]).length ? exercise[field] : fallback);
   return {

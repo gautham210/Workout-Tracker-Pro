@@ -21,27 +21,33 @@ function WorkoutTimer({ trigger }: { trigger: RestTrigger }) {
   useEffect(() => {
     if (!trigger || trigger.id === lastId.current) return;
     lastId.current = trigger.id;
-    setLabel(trigger.label ?? '');
-    setPausedLeftMs(null); setFinished(false);
-    setNow(Date.now());
-    setEndsAt(Date.now() + Math.max(1, trigger.seconds) * 1000);
+    queueMicrotask(() => {
+      setLabel(trigger.label ?? '');
+      setPausedLeftMs(null);
+      setFinished(false);
+      setNow(Date.now());
+      setEndsAt(Date.now() + Math.max(1, trigger.seconds) * 1000);
+    });
   }, [trigger]);
 
-  const tick = useCallback(() => setNow(Date.now()), []);
   useEffect(() => {
     if (endsAt == null) return;
-    const interval = setInterval(tick, 500);
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') tick(); });
+    const targetEnd = endsAt;
+    const check = () => {
+      const current = Date.now();
+      setNow(current);
+      if (targetEnd - current <= 0) {
+        setEndsAt(null);
+        setFinished(true);
+        Vibration.vibrate([0, 400, 150, 400]);
+      }
+    };
+    const interval = setInterval(check, 500);
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') check(); });
     return () => { clearInterval(interval); sub.remove(); };
-  }, [endsAt, tick]);
+  }, [endsAt]);
 
   const leftMs = pausedLeftMs ?? (endsAt != null ? Math.max(0, endsAt - now) : 0);
-  useEffect(() => {
-    if (endsAt != null && endsAt - now <= 0) {
-      setEndsAt(null); setFinished(true);
-      Vibration.vibrate([0, 400, 150, 400]);
-    }
-  }, [endsAt, now]);
   useEffect(() => {
     if (!finished) return;
     const t = setTimeout(() => setFinished(false), 4000);

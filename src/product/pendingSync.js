@@ -59,8 +59,22 @@ export function removePendingWorkout(userId, graphId, storage = defaultStorage()
 
 export function isNetworkError(error, online = globalThis.navigator?.onLine) {
   if (online === false) return true;
+  if (error?.timedOut === true) return true;
   const message = String(error?.message || error || '');
-  return /failed to fetch|networkerror|network request failed|load failed|fetch failed|offline/i.test(message);
+  return /failed to fetch|networkerror|network request failed|load failed|fetch failed|offline|timed out|timeout/i.test(message);
+}
+
+function isAuthFailure(error) {
+  const code = String(error?.code || '');
+  const status = Number(error?.status);
+  const message = String(error?.message || '');
+  return status === 401 || code === '42501' || code === 'PGRST301' || /jwt|expired|unauthorized|authentication required/i.test(message);
+}
+
+function readQueueTolerant(userId, storage) {
+  const raw = JSON.parse(storage.getItem(pendingKey(userId)) || '[]');
+  if (!Array.isArray(raw)) throw new Error('Invalid pending workout queue');
+  return raw;
 }
 
 /**
@@ -88,19 +102,19 @@ async function flushQueue(userId, send, storage, online) {
     let outcome;
     try { outcome = await send(entry.graph); } catch (error) { outcome = { error }; }
     let latest;
-    try { latest = readQueue(userId, storage); } catch { break; }
+    try { latest = readQueueTolerant(userId, storage); } catch { break; }
     if (!outcome?.error) {
       // The user may have edited this workout while the request was in flight.
       // Only acknowledge the version actually sent, and only after durable cleanup.
-      const matches = latest.some((item) => sameVersion(item, entry));
-      if (matches && save(userId, latest.filter((item) => !sameVersion(item, entry)), storage)) {
+      const matches = latest.some((item) => item?.graph?.id && sameVersion(item, entry));
+      if (matches && save(userId, latest.filter((item) => !(item?.graph?.id && sameVersion(item, entry))), storage)) {
         synced.push(entry.graph.id);
       }
       continue;
     }
-    const current = latest.map((item) => sameVersion(item, entry) ? { ...item, attempts: item.attempts + 1, lastError: String(outcome.error.message || outcome.error).slice(0, 200) } : item);
+    const current = latest.map((item) => item?.graph?.id && sameVersion(item, entry) ? { ...item, attempts: item.attempts + 1, lastError: String(outcome.error.message || outcome.error).slice(0, 200) } : item);
     save(userId, current, storage);
-    if (isNetworkError(outcome.error, online)) break;
+    if (isNetworkError(outcome.error, online) || isAuthFailure(outcome.error)) break;
   }
   return { synced, remaining: getPendingWorkouts(userId, storage) };
 }

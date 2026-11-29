@@ -33,8 +33,8 @@ export default function ProgressScreen() {
   const [listError, setListError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const itemsLength = useRef(0);
-  itemsLength.current = items.length;
+  const loadedCount = useRef(0);
+  const didMountSync = useRef(false);
   const requestId = useRef(0);
 
   const [weights, setWeights] = useState<WeightPoint[]>([]);
@@ -45,10 +45,11 @@ export default function ProgressScreen() {
     if (!user) return;
     const id = ++requestId.current;
     try {
-      const limit = reset ? Math.max(PAGE, itemsLength.current) : PAGE;
-      const offset = reset ? 0 : itemsLength.current;
+      const limit = reset ? Math.max(PAGE, loadedCount.current) : PAGE;
+      const offset = reset ? 0 : loadedCount.current;
       const [rows, count] = await Promise.all([listLocalFinishedSessions(user.id, limit, offset), countFinishedSessions(user.id)]);
       if (id !== requestId.current) return;
+      loadedCount.current = reset ? rows.length : offset + rows.length;
       setItems((prev) => (reset ? rows : [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))]));
       setTotal(count); setListError(null);
     } catch (e) {
@@ -68,7 +69,10 @@ export default function ProgressScreen() {
 
   useFocusEffect(useCallback(() => { loadList(true); loadWeights(); }, [loadList, loadWeights]));
   // Per-session sync badges follow the outbox: refresh the visible pages when sync state changes.
-  useEffect(() => { if (!listLoading) loadList(true); }, [syncState]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!didMountSync.current) { didMountSync.current = true; return; }
+    queueMicrotask(() => { void loadList(true); });
+  }, [syncState, loadList]);
 
   const onRefresh = async () => {
     setRefreshing(true);

@@ -1,5 +1,5 @@
 import { findCatalogExercise, normalizeExerciseName } from '../../shared/exerciseCatalog.js';
-import { fetchAndCacheCatalog, generateUUID, getDb, initDb } from './db';
+import { fetchAndCacheCatalog, generateUUID, getDb, initDb, withWriteLock } from './db';
 
 export type PlannedExercise = {
   exerciseId: string; sets: number; reps?: number; repsMin?: number; repsMax?: number; weightKg?: number | null;
@@ -35,7 +35,7 @@ export async function createSessionFromPlan(userId: string, plan: WorkoutPlan): 
 
   const sessionId = generateUUID();
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await withWriteLock(() => db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO workout_sessions (id, user_id, date, split_type, split_day, notes, title, duration_minutes, is_finished, created_at, updated_at)
        VALUES (?, ?, ?, 'custom', 'Custom', ?, ?, 0, 0, ?, ?)`,
@@ -49,17 +49,19 @@ export async function createSessionFromPlan(userId: string, plan: WorkoutPlan): 
       const reps = ex.repsMin ?? ex.reps;
       const targetReps = reps != null ? clampInt(reps, 1, 500, 10) : null;
       const targetWeight = ex.weightKg != null && Number.isFinite(Number(ex.weightKg)) && Number(ex.weightKg) >= 0 ? Math.min(1000, Number(ex.weightKg)) : null;
+      const targetRpe = ex.rpe != null && Number.isFinite(Number(ex.rpe)) ? clampInt(ex.rpe, 1, 10, 8) : null;
+      const targetRir = ex.rir != null && Number.isFinite(Number(ex.rir)) ? clampInt(ex.rir, 0, 10, 2) : null;
       let number = 1;
       if (ex.warmup) {
         await db.runAsync('INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, completed, is_warmup) VALUES (?, ?, ?, NULL, NULL, 0, 1)',
           [generateUUID(), seId, number++]);
       }
       for (let i = 0; i < workSets; i++) {
-        await db.runAsync('INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, completed, is_warmup) VALUES (?, ?, ?, ?, ?, 0, 0)',
-          [generateUUID(), seId, number++, targetWeight, targetReps]);
+        await db.runAsync('INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, rpe, rir, completed, is_warmup) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)',
+          [generateUUID(), seId, number++, targetWeight, targetReps, targetRpe, targetRir]);
       }
     }
-  });
+  }));
   return sessionId;
 }
 
@@ -78,12 +80,14 @@ export async function findResumableSession(userId: string): Promise<string | nul
 /** Deletes an UNFINISHED local session (never touches finished workouts). */
 export async function discardSession(userId: string, id: string): Promise<void> {
   if (!userId || !id) return;
-  const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    const owned = 'SELECT id FROM workout_sessions WHERE id = ? AND user_id = ? AND is_finished = 0';
-    await db.runAsync(`DELETE FROM sets WHERE session_exercise_id IN (SELECT id FROM session_exercises WHERE session_id IN (${owned}))`, [id, userId]);
-    await db.runAsync(`DELETE FROM session_exercises WHERE session_id IN (${owned})`, [id, userId]);
-    await db.runAsync('DELETE FROM workout_sessions WHERE id = ? AND user_id = ? AND is_finished = 0', [id, userId]);
+  await withWriteLock(async () => {
+    const db = await getDb();
+    await db.withTransactionAsync(async () => {
+      const owned = 'SELECT id FROM workout_sessions WHERE id = ? AND user_id = ? AND is_finished = 0';
+      await db.runAsync(`DELETE FROM sets WHERE session_exercise_id IN (SELECT id FROM session_exercises WHERE session_id IN (${owned}))`, [id, userId]);
+      await db.runAsync(`DELETE FROM session_exercises WHERE session_id IN (${owned})`, [id, userId]);
+      await db.runAsync('DELETE FROM workout_sessions WHERE id = ? AND user_id = ? AND is_finished = 0', [id, userId]);
+    });
   });
 }
 
@@ -104,22 +108,53 @@ export function matchExerciseName(name: string, catalog: { id: string; name: str
 
 export type PreviousPerformance = { date: string; sets: { weight_kg: number | null; reps: number | null }[] };
 
-/** Last completed working sets per exercise from finished sessions stored on THIS device. */
+/** Last completed working sets per exercise from finished sessions stored on THIS device (2 batched queries). */
 export async function getPreviousPerformance(userId: string, exerciseIds: string[], excludeSessionId?: string): Promise<Record<string, PreviousPerformance>> {
   const out: Record<string, PreviousPerformance> = {};
-  if (!userId) return out;
+  const uniqueIds = [...new Set(exerciseIds.filter(Boolean))];
+  if (!userId || !uniqueIds.length) return out;
   const db = await getDb();
-  for (const exerciseId of [...new Set(exerciseIds)]) {
-    const latest = await db.getFirstAsync<{ id: string; date: string }>(
-      `SELECT ws.id, ws.date FROM workout_sessions ws JOIN session_exercises se ON se.session_id = ws.id
-       WHERE ws.user_id = ? AND ws.is_finished = 1 AND ws.id != ? AND se.exercise_id = ?
-         AND EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = se.id AND s.completed = 1 AND COALESCE(s.is_warmup, 0) = 0)
-       ORDER BY ws.date DESC LIMIT 1`, [userId, excludeSessionId ?? '', exerciseId]);
-    if (!latest) continue;
-    const sets = await db.getAllAsync<{ weight_kg: number | null; reps: number | null }>(
-      `SELECT s.weight_kg, s.reps FROM sets s JOIN session_exercises se ON se.id = s.session_exercise_id
-       WHERE se.session_id = ? AND se.exercise_id = ? AND s.completed = 1 AND COALESCE(s.is_warmup, 0) = 0 ORDER BY s.set_number`, [latest.id, exerciseId]);
-    if (sets.length) out[exerciseId] = { date: latest.date, sets };
+  const marks = uniqueIds.map(() => '?').join(',');
+  const candidates = await db.getAllAsync<{ exercise_id: string; session_id: string; date: string }>(
+    `SELECT se.exercise_id, ws.id AS session_id, ws.date
+     FROM workout_sessions ws
+     JOIN session_exercises se ON se.session_id = ws.id
+     WHERE ws.user_id = ? AND ws.is_finished = 1 AND ws.id != ? AND se.exercise_id IN (${marks})
+       AND EXISTS (
+         SELECT 1 FROM sets s
+         WHERE s.session_exercise_id = se.id AND s.completed = 1 AND COALESCE(s.is_warmup, 0) = 0
+       )
+     ORDER BY ws.date DESC, ws.created_at DESC`,
+    [userId, excludeSessionId ?? '', ...uniqueIds],
+  );
+  const latestByExercise = new Map<string, { sessionId: string; date: string }>();
+  for (const row of candidates) {
+    if (!latestByExercise.has(row.exercise_id)) {
+      latestByExercise.set(row.exercise_id, { sessionId: row.session_id, date: row.date });
+    }
+  }
+  const latestSessionIds = [...new Set([...latestByExercise.values()].map((entry) => entry.sessionId))];
+  if (!latestSessionIds.length) return out;
+  const sessionMarks = latestSessionIds.map(() => '?').join(',');
+  const allSets = await db.getAllAsync<{ session_id: string; exercise_id: string; weight_kg: number | null; reps: number | null }>(
+    `SELECT se.session_id, se.exercise_id, s.weight_kg, s.reps
+     FROM sets s
+     JOIN session_exercises se ON se.id = s.session_exercise_id
+     WHERE se.session_id IN (${sessionMarks}) AND se.exercise_id IN (${marks})
+       AND s.completed = 1 AND COALESCE(s.is_warmup, 0) = 0
+     ORDER BY se.session_id, se.exercise_id, s.set_number`,
+    [...latestSessionIds, ...uniqueIds],
+  );
+  const setsByKey = new Map<string, { weight_kg: number | null; reps: number | null }[]>();
+  for (const row of allSets) {
+    const key = `${row.session_id}:${row.exercise_id}`;
+    const list = setsByKey.get(key) ?? [];
+    list.push({ weight_kg: row.weight_kg, reps: row.reps });
+    setsByKey.set(key, list);
+  }
+  for (const [exerciseId, info] of latestByExercise.entries()) {
+    const sets = setsByKey.get(`${info.sessionId}:${exerciseId}`);
+    if (sets?.length) out[exerciseId] = { date: info.date, sets };
   }
   return out;
 }

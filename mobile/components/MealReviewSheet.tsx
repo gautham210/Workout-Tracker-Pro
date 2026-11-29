@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { AccessibilityInfo, ActivityIndicator, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import StatusBanner from './StatusBanner';
 import { COLORS } from '../lib/analyticsHooks';
@@ -31,6 +31,8 @@ const CONFIDENCE_COLORS: Record<Confidence, { bg: string; fg: string }> = {
 };
 
 export default function MealReviewSheet({ visible, analysis, imageUri, saving, error, onClose, onSave }: Props) {
+  const insets = useSafeAreaInsets();
+  const [reduceMotion, setReduceMotion] = useState(false);
   const [name, setName] = useState('');
   const [mealType, setMealType] = useState<MealType>('snack');
   const [values, setValues] = useState<Record<keyof typeof LIMITS, string>>({ calories: '', protein_g: '', carbs_g: '', fat_g: '', fiber_g: '' });
@@ -38,16 +40,28 @@ export default function MealReviewSheet({ visible, analysis, imageUri, saving, e
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    AccessibilityInfo.isReduceMotionEnabled().then((v) => { if (active) setReduceMotion(v); }).catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener?.('reduceMotionChanged', setReduceMotion);
+    return () => { active = false; sub?.remove?.(); };
+  }, []);
+
+  useEffect(() => {
     if (!visible) return;
-    setMealType(defaultMealType()); setLocalError(null);
-    if (analysis) {
-      const mid = (r: string) => String(parseRange(r)?.mid ?? '');
-      setName((analysis.detectedFoods.join(', ') || 'Meal estimate').slice(0, 200));
-      setValues({ calories: mid(analysis.caloriesRange), protein_g: mid(analysis.proteinRange), carbs_g: mid(analysis.carbsRange), fat_g: mid(analysis.fatRange), fiber_g: '' });
-      setItems(analysis.items);
-    } else {
-      setName(''); setValues({ calories: '', protein_g: '', carbs_g: '', fat_g: '', fiber_g: '' }); setItems([]);
-    }
+    queueMicrotask(() => {
+      setMealType(defaultMealType());
+      setLocalError(null);
+      if (analysis) {
+        const mid = (r: string) => String(parseRange(r)?.mid ?? '');
+        setName((analysis.detectedFoods.join(', ') || 'Meal estimate').slice(0, 200));
+        setValues({ calories: mid(analysis.caloriesRange), protein_g: mid(analysis.proteinRange), carbs_g: mid(analysis.carbsRange), fat_g: mid(analysis.fatRange), fiber_g: '' });
+        setItems(analysis.items);
+      } else {
+        setName('');
+        setValues({ calories: '', protein_g: '', carbs_g: '', fat_g: '', fiber_g: '' });
+        setItems([]);
+      }
+    });
   }, [visible, analysis]);
 
   const submit = () => {
@@ -76,13 +90,13 @@ export default function MealReviewSheet({ visible, analysis, imageUri, saving, e
 
   const shownError = localError ?? error;
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={saving ? undefined : onClose} presentationStyle="pageSheet">
+    <Modal visible={visible} animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={saving ? undefined : onClose} presentationStyle="pageSheet">
       <SafeAreaView style={styles.safe} edges={['top']}>
         <View style={styles.head}>
           <Text accessibilityRole="header" style={styles.title}>{analysis ? 'Review estimate' : 'Add meal'}</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close without saving" hitSlop={12} disabled={saving} onPress={onClose} style={styles.close}><X color={COLORS.ink} size={22} /></TouchableOpacity>
         </View>
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + 52 : 0}>
           <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content}>
             {analysis ? (
               <>
@@ -116,9 +130,9 @@ export default function MealReviewSheet({ visible, analysis, imageUri, saving, e
             <TextInput accessibilityLabel="Meal name" style={styles.input} value={name} onChangeText={setName} maxLength={200} placeholder="e.g. Greek yogurt bowl" placeholderTextColor="#6b778b" />
 
             <Text style={[styles.label, { marginTop: 12 }]}>Meal type</Text>
-            <View style={styles.chips}>
+            <View style={styles.chips} accessibilityRole="radiogroup" accessibilityLabel="Meal type">
               {MEAL_TYPES.map((t) => (
-                <TouchableOpacity key={t} accessibilityRole="radio" accessibilityState={{ selected: t === mealType }} onPress={() => setMealType(t)} style={[styles.chip, t === mealType && styles.chipActive]}>
+                <TouchableOpacity key={t} accessibilityRole="radio" accessibilityLabel={t[0].toUpperCase() + t.slice(1)} accessibilityState={{ selected: t === mealType }} onPress={() => setMealType(t)} style={[styles.chip, t === mealType && styles.chipActive]}>
                   <Text style={[styles.chipText, t === mealType && { color: '#fff' }]}>{t[0].toUpperCase() + t.slice(1)}</Text>
                 </TouchableOpacity>
               ))}

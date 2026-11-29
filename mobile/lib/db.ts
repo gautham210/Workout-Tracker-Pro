@@ -5,6 +5,23 @@ import { isOfflineError } from './api';
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let initPromise: Promise<void> | null = null;
+let writeQueue: Promise<unknown> = Promise.resolve();
+let activeSyncUserId: string | null | undefined = undefined;
+
+export function setActiveSyncUserId(userId: string | null) {
+  activeSyncUserId = userId;
+}
+
+export function getActiveSyncUserId(): string | null | undefined {
+  return activeSyncUserId;
+}
+
+/** Serializes top-level SQLite write transactions to prevent SQLITE_BUSY under concurrent flushes. */
+export function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeQueue.then(fn, fn);
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
 
 export type LocalExercise = {
   id: string; name: string; muscle_group?: string | null; description?: string | null;
@@ -38,7 +55,7 @@ export const getDb = async () => {
   if (!dbPromise) {
     const attempt = (async () => {
       const db = await SQLite.openDatabaseAsync('workout_tracker.db');
-      await db.execAsync('PRAGMA foreign_keys = ON;');
+      await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
       return db;
     })();
     dbPromise = attempt;
@@ -134,7 +151,7 @@ const MIGRATIONS: Array<{ version: number; run: (db: SQLite.SQLiteDatabase) => P
 /** Versioned local schema. Each migration runs in its own transaction gated by PRAGMA user_version. Safe to call repeatedly. */
 export const initDb = (): Promise<void> => {
   if (!initPromise) {
-    const attempt = (async () => {
+    const attempt = withWriteLock(async () => {
       const db = await getDb();
       const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       let version = row?.user_version ?? 0;
@@ -146,7 +163,7 @@ export const initDb = (): Promise<void> => {
         });
         version = migration.version;
       }
-    })();
+    });
     initPromise = attempt;
     attempt.catch(() => { if (initPromise === attempt) initPromise = null; });
   }
@@ -166,21 +183,23 @@ const parseJsonList = (value: string | null): string[] => {
 export async function upsertLocalExercises(exercises: LocalExercise[]) {
   const valid = exercises.filter((exercise) => exercise.id && exercise.name);
   if (!valid.length) return;
-  const db = await getDb();
-  const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    for (const exercise of valid) {
-      await db.runAsync(
-        `INSERT INTO exercises (id, name, muscle_group, description, slug, movement_pattern, equipment, primary_muscles, difficulty, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, muscle_group = excluded.muscle_group, description = excluded.description,
-           slug = COALESCE(excluded.slug, exercises.slug), movement_pattern = COALESCE(excluded.movement_pattern, exercises.movement_pattern),
-           equipment = COALESCE(excluded.equipment, exercises.equipment), primary_muscles = COALESCE(excluded.primary_muscles, exercises.primary_muscles),
-           difficulty = COALESCE(excluded.difficulty, exercises.difficulty), updated_at = excluded.updated_at`,
-        [exercise.id, exercise.name.slice(0, 200), exercise.muscle_group ?? null, exercise.description ?? null, exercise.slug ?? null,
-          exercise.movement_pattern ?? null, toJsonText(exercise.equipment), toJsonText(exercise.primary_muscles), exercise.difficulty ?? null, now],
-      );
-    }
+  await withWriteLock(async () => {
+    const db = await getDb();
+    const now = new Date().toISOString();
+    await db.withTransactionAsync(async () => {
+      for (const exercise of valid) {
+        await db.runAsync(
+          `INSERT INTO exercises (id, name, muscle_group, description, slug, movement_pattern, equipment, primary_muscles, difficulty, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, muscle_group = excluded.muscle_group, description = excluded.description,
+             slug = COALESCE(excluded.slug, exercises.slug), movement_pattern = COALESCE(excluded.movement_pattern, exercises.movement_pattern),
+             equipment = COALESCE(excluded.equipment, exercises.equipment), primary_muscles = COALESCE(excluded.primary_muscles, exercises.primary_muscles),
+             difficulty = COALESCE(excluded.difficulty, exercises.difficulty), updated_at = excluded.updated_at`,
+          [exercise.id, exercise.name.slice(0, 200), exercise.muscle_group ?? null, exercise.description ?? null, exercise.slug ?? null,
+            exercise.movement_pattern ?? null, toJsonText(exercise.equipment), toJsonText(exercise.primary_muscles), exercise.difficulty ?? null, now],
+        );
+      }
+    });
   });
 }
 
@@ -222,12 +241,20 @@ export async function fetchAndCacheCatalog(): Promise<{ exercises: CachedExercis
   }
 }
 
-/** Number of workouts for this user not yet confirmed by the server. */
+/** Number of pending outbox operations (syncs + deletes) for this user not yet confirmed by the server. */
 export async function getUnsyncedCount(userId: string): Promise<number> {
   if (!userId) return 0;
   const db = await getDb();
   const row = await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM sync_outbox WHERE user_id = ? AND status != 'synced'", [userId]);
   return row?.n ?? 0;
+}
+
+/** True when the user has an active unfinished workout draft on this device. */
+export async function hasActiveUnfinishedSession(userId: string): Promise<boolean> {
+  if (!userId) return false;
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ id: string }>('SELECT id FROM workout_sessions WHERE user_id = ? AND is_finished = 0 LIMIT 1', [userId]);
+  return Boolean(row?.id);
 }
 
 function deriveSyncState(outbox: { status: string; attempts: number } | undefined, id: string): SessionSyncState {
@@ -293,15 +320,136 @@ export async function getLocalSession(userId: string, id: string): Promise<Local
   return (await hydrateSessions(db, userId, rows))[0] ?? null;
 }
 
+/** Pulls completed sessions from Supabase into local SQLite without overwriting unsynced or active sessions. */
+export async function pullRemoteSessions(userId: string, limit = 50): Promise<void> {
+  if (!userId) return;
+  await initDb();
+  const { data, error } = await supabase
+    .from('workout_sessions')
+    .select('id,date,split_type,split_day,notes,duration_minutes,is_finished,created_at,session_exercises(id,exercise_id,order_index,notes,rest_seconds,exercises(id,name,muscle_group),sets(id,set_number,weight_kg,reps,rpe,rir,is_warmup,notes,completed))')
+    .eq('user_id', userId)
+    .eq('is_finished', true)
+    .order('date', { ascending: false })
+    .limit(limit);
+  if (error || !Array.isArray(data) || !data.length) return;
+
+  await withWriteLock(async () => {
+    if (activeSyncUserId !== undefined && activeSyncUserId !== userId) return;
+    const db = await getDb();
+    const unfinishedRows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM workout_sessions WHERE user_id = ? AND is_finished = 0',
+      [userId],
+    );
+    const pendingOutbox = await db.getAllAsync<{ id: string }>(
+      "SELECT id FROM sync_outbox WHERE user_id = ? AND status != 'synced'",
+      [userId],
+    );
+    const skipIds = new Set([
+      ...unfinishedRows.map((r) => r.id),
+      ...pendingOutbox.map((r) => r.id.replace(/^(?:workout|delete):/, '')),
+    ]);
+    const now = new Date().toISOString();
+
+    await db.withTransactionAsync(async () => {
+      for (const s of data as any[]) {
+        if (!s?.id || skipIds.has(s.id)) continue;
+        const rows = Array.isArray(s.session_exercises) ? s.session_exercises : [];
+        for (const row of rows) {
+          const ex = row?.exercises;
+          if (row?.exercise_id) {
+            await db.runAsync(
+              `INSERT INTO exercises (id, name, muscle_group, updated_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.name != 'Unknown exercise' THEN excluded.name ELSE exercises.name END,
+                 muscle_group = COALESCE(excluded.muscle_group, exercises.muscle_group), updated_at = excluded.updated_at`,
+              [row.exercise_id, String(ex?.name || 'Unknown exercise').slice(0, 200), ex?.muscle_group ?? null, now],
+            );
+          }
+        }
+
+        await db.runAsync(
+          `INSERT INTO workout_sessions (id, user_id, date, split_type, split_day, notes, title, duration_minutes, is_finished, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET date = excluded.date, split_type = excluded.split_type, split_day = excluded.split_day,
+             notes = excluded.notes, title = COALESCE(excluded.split_day, workout_sessions.title), duration_minutes = excluded.duration_minutes,
+             is_finished = 1, updated_at = excluded.updated_at
+           WHERE workout_sessions.user_id = excluded.user_id`,
+          [s.id, userId, s.date, s.split_type ?? null, s.split_day ?? null, s.notes ?? null, s.split_day ?? null,
+            s.duration_minutes ?? null, s.created_at ?? s.date, now],
+        );
+
+        await db.runAsync('DELETE FROM sets WHERE session_exercise_id IN (SELECT id FROM session_exercises WHERE session_id = ?)', [s.id]);
+        await db.runAsync('DELETE FROM session_exercises WHERE session_id = ?', [s.id]);
+
+        for (const [idx, row] of rows.entries()) {
+          if (!row?.id || !row?.exercise_id) continue;
+          await db.runAsync(
+            'INSERT INTO session_exercises (id, session_id, exercise_id, order_index, notes, rest_seconds) VALUES (?, ?, ?, ?, ?, ?)',
+            [row.id, s.id, row.exercise_id, row.order_index ?? idx, row.notes ?? null, row.rest_seconds ?? null],
+          );
+          const sets = Array.isArray(row.sets) ? row.sets : [];
+          for (const [sIdx, set] of sets.entries()) {
+            if (!set?.id) continue;
+            await db.runAsync(
+              'INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, completed, rpe, rir, is_warmup, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              [set.id, row.id, set.set_number ?? sIdx + 1, set.weight_kg ?? null, set.reps ?? null,
+                set.completed ? 1 : 0, set.rpe ?? null, set.rir ?? null, set.is_warmup ? 1 : 0, set.notes ?? null],
+            );
+          }
+        }
+
+        await db.runAsync(
+          `INSERT INTO sync_outbox (id, user_id, operation, payload, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+           VALUES (?, ?, 'sync_workout_graph', '{}', 'synced', 0, NULL, NULL, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET status = 'synced', attempts = 0, last_error = NULL, updated_at = excluded.updated_at
+           WHERE sync_outbox.user_id = excluded.user_id`,
+          [`workout:${s.id}`, userId, now, now],
+        );
+      }
+    });
+  });
+}
+
+/** Deletes a single finished session belonging to userId locally and queues durable remote deletion if it may have synced. */
+export async function deleteFinishedSession(userId: string, id: string): Promise<void> {
+  if (!userId || !id) return;
+  await withWriteLock(async () => {
+    const db = await getDb();
+    const now = new Date().toISOString();
+    await db.withTransactionAsync(async () => {
+      const owned = 'SELECT id FROM workout_sessions WHERE id = ? AND user_id = ?';
+      const existingOutbox = await db.getFirstAsync<{ status: string; attempts: number }>(
+        'SELECT status, attempts FROM sync_outbox WHERE id = ? AND user_id = ?',
+        [`workout:${id}`, userId],
+      );
+      const neverSent = existingOutbox?.status === 'pending' && existingOutbox.attempts === 0 && !inFlightOutboxIds.has(`workout:${id}`);
+      await db.runAsync(`DELETE FROM sets WHERE session_exercise_id IN (SELECT id FROM session_exercises WHERE session_id IN (${owned}))`, [id, userId]);
+      await db.runAsync(`DELETE FROM session_exercises WHERE session_id IN (${owned})`, [id, userId]);
+      await db.runAsync('DELETE FROM workout_sessions WHERE id = ? AND user_id = ?', [id, userId]);
+      await db.runAsync('DELETE FROM sync_outbox WHERE id = ? AND user_id = ?', [`workout:${id}`, userId]);
+      if (!neverSent) {
+        await db.runAsync(
+          `INSERT INTO sync_outbox (id, user_id, operation, payload, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+           VALUES (?, ?, 'delete_workout', ?, 'pending', 0, NULL, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET status = 'pending', attempts = 0, last_error = NULL, next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at
+           WHERE sync_outbox.user_id = excluded.user_id`,
+          [`delete:${id}`, userId, JSON.stringify({ id }), now, now, now],
+        );
+      }
+    });
+  });
+}
+
 /** Deliberate destructive cleanup for just one account (including unfinished sessions), never every device user. */
 export async function clearLocalDb(userId?: string) {
   if (!userId) return;
-  const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    // Explicit child deletes also cover legacy tables created without foreign keys.
-    await db.runAsync('DELETE FROM sets WHERE session_exercise_id IN (SELECT se.id FROM session_exercises se JOIN workout_sessions ws ON ws.id = se.session_id WHERE ws.user_id = ?)', [userId]);
-    await db.runAsync('DELETE FROM session_exercises WHERE session_id IN (SELECT id FROM workout_sessions WHERE user_id = ?)', [userId]);
-    await db.runAsync('DELETE FROM workout_sessions WHERE user_id = ?', [userId]);
-    await db.runAsync('DELETE FROM sync_outbox WHERE user_id = ?', [userId]);
+  await withWriteLock(async () => {
+    const db = await getDb();
+    await db.withTransactionAsync(async () => {
+      // Explicit child deletes also cover legacy tables created without foreign keys.
+      await db.runAsync('DELETE FROM sets WHERE session_exercise_id IN (SELECT se.id FROM session_exercises se JOIN workout_sessions ws ON ws.id = se.session_id WHERE ws.user_id = ?)', [userId]);
+      await db.runAsync('DELETE FROM session_exercises WHERE session_id IN (SELECT id FROM workout_sessions WHERE user_id = ?)', [userId]);
+      await db.runAsync('DELETE FROM workout_sessions WHERE user_id = ?', [userId]);
+      await db.runAsync('DELETE FROM sync_outbox WHERE user_id = ?', [userId]);
+    });
   });
 }

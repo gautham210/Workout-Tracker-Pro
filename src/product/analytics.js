@@ -50,10 +50,15 @@ export const weekdayName = (value) => dayNames[localDayStart(value).getDay()];
 export const isWorkingSet = (set) => Boolean(set) && set.completed === true && !set.is_warmup && Number(set.reps) > 0 && Number(set.weight_kg) >= 0;
 
 /** Brzycki up to 10 effective reps, Epley beyond (matches mobile/lib/progression.ts). */
-export function calculateE1RM(weight, reps, rir) {
+export function calculateE1RM(weight, reps, rir, rpe = null) {
   const w = Number(weight); const r = Number(reps);
   if (!Number.isFinite(w) || !Number.isFinite(r) || w <= 0 || r <= 0) return 0;
-  const rirValue = finite(rir) ? Math.max(0, Math.min(10, Number(rir))) : 0;
+  let rirValue = 0;
+  if (finite(rir)) {
+    rirValue = Math.max(0, Math.min(10, Number(rir)));
+  } else if (finite(rpe) && Number(rpe) >= 1 && Number(rpe) <= 10) {
+    rirValue = Math.max(0, Math.min(10, 10 - Number(rpe)));
+  }
   const effective = Math.min(50, r + rirValue);
   const result = effective <= 10 ? w * (36 / (37 - effective)) : w * (1 + effective / 30);
   return Number.isFinite(result) && result >= 0 ? result : 0;
@@ -115,7 +120,17 @@ function exerciseEntries(sessions) {
       if (!name) continue;
       for (const set of item.sets || []) {
         if (!isWorkingSet(set) || !(Number(set.weight_kg) > 0)) continue;
-        entries.push({ name, muscle: item.exercises?.muscle_group, sessionId: session.id, date: session.date, weight: Number(set.weight_kg), reps: Number(set.reps), rir: set.rir, e1rm: calculateE1RM(set.weight_kg, set.reps, set.rir) });
+        entries.push({
+          name,
+          muscle: item.exercises?.muscle_group,
+          sessionId: session.id,
+          date: session.date,
+          weight: Number(set.weight_kg),
+          reps: Number(set.reps),
+          rir: set.rir,
+          rpe: set.rpe,
+          e1rm: calculateE1RM(set.weight_kg, set.reps, set.rir, set.rpe),
+        });
       }
     }
   }
@@ -236,11 +251,63 @@ export function groupMealsByDay(entries = []) {
 
 export const hasTargets = (targets) => Boolean(targets) && ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g'].some((key) => Number(targets[key]) > 0);
 
+/** Working-set volume and set count grouped by muscle group, highest volume first. */
+export function muscleVolumeBreakdown(sessions = []) {
+  const map = new Map();
+  for (const session of sessions) {
+    for (const item of session?.session_exercises || []) {
+      const muscle = String(item.exercises?.muscle_group || 'Other').trim() || 'Other';
+      const working = (item.sets || []).filter(isWorkingSet);
+      if (!working.length) continue;
+      const vol = working.reduce((sum, set) => sum + setVolume(set), 0);
+      const current = map.get(muscle) || { muscle, volume: 0, sets: 0 };
+      current.volume += vol;
+      current.sets += working.length;
+      map.set(muscle, current);
+    }
+  }
+  return [...map.values()].sort((a, b) => b.volume - a.volume || b.sets - a.sets);
+}
+
+/** Detects personal records (best e1RM) achieved by a finished workout against prior sessions. */
+export function detectSessionPRs(completedExercises = [], priorSessions = []) {
+  const bestPrior = new Map();
+  for (const entry of exerciseEntries(priorSessions)) {
+    const prev = bestPrior.get(entry.name) || 0;
+    if (entry.e1rm > prev) bestPrior.set(entry.name, entry.e1rm);
+  }
+  const prs = [];
+  for (const item of completedExercises) {
+    const name = item?.exercise?.name;
+    if (!name) continue;
+    let bestInSession = 0;
+    let bestWeight = 0;
+    let bestReps = 0;
+    for (const set of item.sets || []) {
+      if (!set.completed || set.is_warmup) continue;
+      const w = Number(set.weight_kg);
+      const r = Number(set.reps);
+      if (!(w > 0 && r > 0)) continue;
+      const e1rm = calculateE1RM(w, r, set.rir, set.rpe);
+      if (e1rm > bestInSession) {
+        bestInSession = e1rm;
+        bestWeight = w;
+        bestReps = r;
+      }
+    }
+    const prior = bestPrior.get(name) || 0;
+    if (bestInSession > 0 && bestInSession > prior) {
+      prs.push({ name, e1rm: bestInSession, weight: bestWeight, reps: bestReps, previous: prior });
+    }
+  }
+  return prs.sort((a, b) => b.e1rm - a.e1rm);
+}
+
 // ------------------------------------------------------------ profile age
-/** Canonical age: explicit integer age, else derived from birth_year. */
+/** Canonical age: derived from birth_year when valid, else legacy integer age. */
 export function profileAge(profile, now = new Date()) {
-  const age = Number(profile?.age);
-  if (Number.isInteger(age) && age > 0) return age;
   const birth = Number(profile?.birth_year);
-  return Number.isInteger(birth) && birth > 1900 ? now.getFullYear() - birth : null;
+  if (Number.isInteger(birth) && birth > 1900 && birth <= now.getFullYear()) return now.getFullYear() - birth;
+  const age = Number(profile?.age);
+  return Number.isInteger(age) && age > 0 ? age : null;
 }

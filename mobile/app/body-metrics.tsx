@@ -46,7 +46,7 @@ export default function BodyMetricsScreen() {
       setState('ready');
     } catch (e) { setLoadError(describeDataError(e, 'your body metrics')); setState('error'); }
   }, [user]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { queueMicrotask(() => { void load(); }); }, [load]);
 
   const metrics = useMemo(() => (form ? calculateBodyMetrics(formToInput(form)) : null), [form]);
   const update = (field: keyof MetricsForm, value: string) => { setSaved(false); setForm((f) => (f ? { ...f, [field]: value } : f)); setErrors((e) => ({ ...e, [field]: undefined })); };
@@ -75,7 +75,7 @@ export default function BodyMetricsScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <MetricHeader title="Body metrics" />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? inset.top + 52 : 0}>
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content}>
           <Text style={styles.lead}>Estimates use standard formulas (Mifflin–St Jeor, US Navy). They are starting points, not medical measurements.</Text>
           {state === 'loading' ? <MetricSkeleton rows={3} height={90} /> : null}
@@ -180,7 +180,7 @@ function Chips<T extends string>({ label, value, options, onChange }: { label: s
   return (
     <View style={{ marginTop: 12 }}>
       <Text style={styles.label}>{label}</Text>
-      <View style={styles.chips}>
+      <View style={styles.chips} accessibilityRole="radiogroup" accessibilityLabel={label}>
         {options.map((o) => {
           const active = o.value === value;
           return (

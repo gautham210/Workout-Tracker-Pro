@@ -37,6 +37,6 @@ export function useLocalSessions(userId: string | undefined, limit = 200) {
   }, [userId, limit]);
 
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
-  useEffect(() => { reload(); }, [syncState, reload]);
+  useEffect(() => { queueMicrotask(() => { void reload(); }); }, [syncState, reload]);
   return { sessions, loading, error, reload };
 }

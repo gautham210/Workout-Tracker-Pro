@@ -104,20 +104,39 @@ export default function WorkoutBuilderScreen() {
   const remove = useCallback((key: string) => setItems((cur) => cur.filter((x) => x.key !== key)), []);
   const patch = useCallback((key: string, p: Partial<BuilderItem>) => setItems((cur) => cur.map((x) => (x.key === key ? { ...x, ...p } : x))), []);
 
-  const start = useCallback(async () => {
-    if (!userId || starting || !items.length) return;
+  const startNewSession = useCallback(async (discardExistingId?: string) => {
+    if (!userId || !items.length) return;
     setStarting(true); setStartError(null);
     try {
+      if (discardExistingId) await discardSession(userId, discardExistingId);
       const id = await createSessionFromPlan(userId, {
         exercises: items.map((i) => ({ exerciseId: i.exercise.id, sets: i.sets, reps: i.reps, warmup: i.warmup })),
       });
       setItems([]);
+      setResume(null);
       router.push({ pathname: '/active-workout', params: { resumeSessionId: id } });
     } catch (e) {
       setStartError(String((e as { message?: string })?.message ?? 'Could not start the workout.'));
       setStarting(false);
     }
-  }, [userId, starting, items, router]);
+  }, [userId, items, router]);
+
+  const start = useCallback(async () => {
+    if (!userId || starting || !items.length) return;
+    if (resume) {
+      Alert.alert(
+        'Unfinished workout exists',
+        `You still have "${resume.title}" saved on this device. Resume it or discard it to start this new workout?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Resume existing', onPress: () => router.push({ pathname: '/active-workout', params: { resumeSessionId: resume.id } }) },
+          { text: 'Discard & start new', style: 'destructive', onPress: () => { void startNewSession(resume.id); } },
+        ],
+      );
+      return;
+    }
+    await startNewSession();
+  }, [userId, starting, items.length, resume, router, startNewSession]);
 
   const confirmDiscard = useCallback(() => {
     if (!resume || !userId) return;

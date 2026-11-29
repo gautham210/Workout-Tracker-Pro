@@ -11,10 +11,10 @@ import SyncPill from '../components/SyncPill';
 import { ApiError, BACKEND_URL, isOfflineError, parseWorkoutFromText } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
 import { COLORS } from '../lib/analyticsHooks';
-import { CachedExercise, fetchAndCacheCatalog, generateUUID, getDb, getUnsyncedCount } from '../lib/db';
+import { CachedExercise, fetchAndCacheCatalog, generateUUID, getDb, getUnsyncedCount, withWriteLock } from '../lib/db';
 import { useScreenInset } from '../lib/layout';
 import { safeStorage } from '../lib/supabase';
-import { getLastSyncError, processOutbox, queueCompletedWorkout, SYNC_LABELS } from '../lib/sync';
+import { getLastSyncError, insertWorkoutOutboxRow, notifyWorkoutQueued, processOutbox, SYNC_LABELS } from '../lib/sync';
 import { useSyncState } from '../lib/useSyncState';
 import { matchExerciseName } from '../lib/workouts';
 
@@ -55,18 +55,21 @@ export default function SettingsScreen() {
     if (!user) return;
     try { setUnsynced(await getUnsyncedCount(user.id)); setLastError(await getLastSyncError(user.id)); } catch { setUnsynced(null); }
   }, [user]);
-  useEffect(() => { refreshSync(); }, [refreshSync, syncState]);
+  useEffect(() => { queueMicrotask(() => { void refreshSync(); }); }, [refreshSync, syncState]);
   useEffect(() => {
+    if (!user?.id) return;
     (async () => {
-      const type = await safeStorage.getItem('wtp_hydro_type'); const interval = Number(await safeStorage.getItem('wtp_hydro_interval'));
+      const type = await safeStorage.getItem(`wtp_hydro_type:${user.id}`);
+      const interval = Number(await safeStorage.getItem(`wtp_hydro_interval:${user.id}`));
       setHydration(type === 'time' && interval > 0 ? interval : 0);
     })().catch(() => undefined);
-  }, []);
+  }, [user?.id]);
 
   const setHydrationMinutes = async (minutes: number) => {
     setHydration(minutes);
-    await safeStorage.setItem('wtp_hydro_type', minutes ? 'time' : 'disabled');
-    if (minutes) await safeStorage.setItem('wtp_hydro_interval', String(minutes));
+    if (!user?.id) return;
+    await safeStorage.setItem(`wtp_hydro_type:${user.id}`, minutes ? 'time' : 'disabled');
+    if (minutes) await safeStorage.setItem(`wtp_hydro_interval:${user.id}`, String(minutes));
   };
 
   const retryNow = async () => {
@@ -93,7 +96,13 @@ export default function SettingsScreen() {
         return { key, rawName, matched: full, sets, badSets: rawSets.length - sets.length, confidence: typeof ex?.confidence === 'number' ? ex.confidence : null, keep: !!full && sets.length > 0 };
       });
       if (!items.length) throw new Error('No exercises were found in that text. Include exercise names with weights and reps, for example "Bench press 60x8, 60x8".');
-      const ambiguous = (Array.isArray(result?.ambiguous) ? result.ambiguous : []).map((a: any) => String(a?.raw ?? '')).filter(Boolean).slice(0, 10);
+      const ambiguous = (Array.isArray(result?.ambiguous) ? result.ambiguous : []).map((a: any) => (
+        typeof a === 'string'
+          ? a
+          : a && Array.isArray(a.options) && a.options.length
+            ? `${a.raw || 'Item'} (${a.options.join(' / ')})`
+            : String(a?.raw ?? '')
+      )).filter(Boolean).slice(0, 10);
       setParsed({
         date: /^\d{4}-\d{2}-\d{2}$/.test(result?.date ?? '') ? result.date : null, split: typeof result?.split === 'string' ? result.split.slice(0, 80) : null,
         items, ambiguous, source: typeof result?.source === 'string' ? result.source : null,
@@ -110,7 +119,11 @@ export default function SettingsScreen() {
     setSaving(true); setImportError(null);
     try {
       const id = generateUUID();
-      const date = parsed.date ? `${parsed.date}T12:00:00.000Z` : new Date().toISOString();
+      let date = new Date().toISOString();
+      if (parsed.date) {
+        const [y, m, d] = parsed.date.split('-').map(Number);
+        date = new Date(y, m - 1, d, 12, 0, 0).toISOString();
+      }
       const splitDay = parsed.split || 'Imported';
       const workout = {
         id, date, split_type: 'imported', split_day: splitDay, notes: null, duration_minutes: null, is_finished: true,
@@ -119,21 +132,24 @@ export default function SettingsScreen() {
           sets: item.sets.map((s, i) => ({ id: generateUUID(), set_number: i + 1, weight_kg: s.weight_kg, reps: s.reps, completed: true, rpe: null, rir: null, is_warmup: false, notes: null })),
         })),
       };
-      const db = await getDb();
-      await db.withTransactionAsync(async () => {
-        const now = new Date().toISOString();
-        await db.runAsync(
-          `INSERT INTO workout_sessions (id, user_id, date, split_type, split_day, duration_minutes, is_finished, created_at, updated_at) VALUES (?, ?, ?, 'imported', ?, NULL, 1, ?, ?)`,
-          [id, user.id, date, splitDay, now, now]);
-        for (const exercise of workout.exercises) {
-          await db.runAsync('INSERT INTO session_exercises (id, session_id, exercise_id, order_index) VALUES (?, ?, ?, ?)', [exercise.id, id, exercise.exercise_id, exercise.order_index]);
-          for (const set of exercise.sets) {
-            await db.runAsync('INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, completed, rpe, rir, is_warmup) VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, 0)',
-              [set.id, exercise.id, set.set_number, set.weight_kg, set.reps]);
+      await withWriteLock(async () => {
+        const db = await getDb();
+        await db.withTransactionAsync(async () => {
+          const now = new Date().toISOString();
+          await db.runAsync(
+            `INSERT INTO workout_sessions (id, user_id, date, split_type, split_day, duration_minutes, is_finished, created_at, updated_at) VALUES (?, ?, ?, 'imported', ?, NULL, 1, ?, ?)`,
+            [id, user.id, date, splitDay, now, now]);
+          for (const exercise of workout.exercises) {
+            await db.runAsync('INSERT INTO session_exercises (id, session_id, exercise_id, order_index) VALUES (?, ?, ?, ?)', [exercise.id, id, exercise.exercise_id, exercise.order_index]);
+            for (const set of exercise.sets) {
+              await db.runAsync('INSERT INTO sets (id, session_exercise_id, set_number, weight_kg, reps, completed, rpe, rir, is_warmup) VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, 0)',
+                [set.id, exercise.id, set.set_number, set.weight_kg, set.reps]);
+            }
           }
-        }
-        await queueCompletedWorkout(user.id, workout);
+          await insertWorkoutOutboxRow(db, user.id, workout);
+        });
       });
+      notifyWorkoutQueued(user.id);
       processOutbox(user.id).catch(() => undefined);
       const dropped = parsed.items.length - kept.length;
       setDone(`Saved ${kept.length} exercise${kept.length === 1 ? '' : 's'} as a finished workout on this device${dropped ? `; ${dropped} dropped` : ''}. It will sync to your account automatically.`);
@@ -151,7 +167,7 @@ export default function SettingsScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <MetricHeader title="Settings & import" />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? inset.top + 52 : 0}>
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.content, { paddingBottom: inset.contentBottom }]}>
           <Text style={styles.section}>Import a workout log</Text>
           <View style={styles.card}>
@@ -218,9 +234,9 @@ export default function SettingsScreen() {
           <Text style={styles.section}>Workout reminders</Text>
           <View style={styles.card}>
             <Text style={styles.muted}>Show a hydration reminder every few minutes while a workout is open. Reminders only appear on the active workout screen.</Text>
-            <View style={styles.chips}>
+            <View style={styles.chips} accessibilityRole="radiogroup" aria-label="Hydration reminder interval">
               {HYDRATION_OPTIONS.map((o) => (
-                <TouchableOpacity key={o.value} accessibilityRole="radio" accessibilityState={{ selected: hydration === o.value }} onPress={() => setHydrationMinutes(o.value)} style={[styles.chip, hydration === o.value && styles.chipActive]}>
+                <TouchableOpacity key={o.value} accessibilityRole="radio" accessibilityLabel={`Hydration reminder: ${o.label}`} accessibilityState={{ selected: hydration === o.value }} onPress={() => setHydrationMinutes(o.value)} style={[styles.chip, hydration === o.value && styles.chipActive]}>
                   <Text style={[styles.chipText, hydration === o.value && { color: '#fff' }]}>{o.label}</Text>
                 </TouchableOpacity>
               ))}

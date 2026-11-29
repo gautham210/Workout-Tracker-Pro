@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { getExerciseCatalog } from './trainingData';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { filterExerciseCatalog, getExerciseCatalog } from './trainingData';
 
 function useDebounced(value, delay) {
   const [debounced, setDebounced] = useState(value);
@@ -11,15 +11,14 @@ function useDebounced(value, delay) {
 }
 
 /**
- * Loads the whole catalogue once (so muscle-group chips reflect every row) and runs a debounced
- * server search for non-empty queries. Superseded searches are aborted and their responses ignored.
+ * Loads the whole catalogue once (with memory + localStorage offline cache) and filters locally
+ * across names, aliases, muscles, and equipment so searches like "rdl" or "ohp" work offline
+ * without firing per-keystroke network queries.
  */
 export function useExerciseCatalog(query, enabled = true) {
   const [all, setAll] = useState(null);
   const [allError, setAllError] = useState(false);
-  const [found, setFound] = useState({ q: '', rows: null, failed: false });
-  const debounced = useDebounced(query, 250);
-  const search = debounced.trim();
+  const debounced = useDebounced(query, 120);
 
   useEffect(() => {
     if (!enabled || all !== null) return undefined;
@@ -30,19 +29,13 @@ export function useExerciseCatalog(query, enabled = true) {
     return () => controller.abort();
   }, [enabled, all]);
 
-  useEffect(() => {
-    if (!enabled || !search) return undefined;
-    const controller = new AbortController();
-    getExerciseCatalog(search, { signal: controller.signal })
-      .then((rows) => { if (!controller.signal.aborted) setFound({ q: search, rows, failed: false }); })
-      .catch(() => { if (!controller.signal.aborted) setFound({ q: search, rows: null, failed: true }); });
-    return () => controller.abort();
-  }, [enabled, search]);
+  const rows = useMemo(() => {
+    if (!all) return null;
+    const q = debounced.trim();
+    return q ? filterExerciseCatalog(all, q) : all;
+  }, [all, debounced]);
 
-  const searching = Boolean(query.trim());
-  const settled = searching && search === query.trim() && found.q === search;
-  const rows = !searching ? all : (settled ? found.rows : null);
-  const failed = searching ? (settled && found.failed) : allError && all === null;
+  const failed = allError && all === null;
   const retry = useCallback(() => { setAllError(false); setAll(null); }, []);
   return { all: all || [], rows: rows || [], loading: !failed && rows === null, failed, retry };
 }
