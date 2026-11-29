@@ -275,16 +275,23 @@
 .prompt-bar__tool {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: color-mix(in srgb, var(--pb-ink) 60%, transparent);
   transition:
     background-color 150ms ease,
     color 150ms ease,
     transform 160ms var(--pb-ease-out);
+}
+.prompt-bar__tool:focus-visible,
+.prompt-bar__pick:focus-visible,
+.prompt-bar__send:focus-visible,
+.prompt-bar__effort-track:focus-visible {
+  outline: 2px solid var(--pb-spark);
+  outline-offset: 2px;
 }
 
 .prompt-bar__tool:active {
@@ -462,10 +469,10 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--pb-ink) 12%, var(--pb-bg));
   color: color-mix(in srgb, var(--pb-ink) 55%, var(--pb-bg));
   transition:

@@ -20,19 +20,27 @@
   padding: 0 0.5rem 0.5rem;
 }
 
+.dock-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
 .dock-item {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 10px;
-  background-color: #120F17;
-  border: 1px solid #222;
-  box-shadow:
-    0 4px 6px -1px rgba(0, 0, 0, 0.1),
-    0 2px 4px -1px rgba(0, 0, 0, 0.06);
+  background-color: transparent;
+  border: 0;
   cursor: pointer;
   outline: none;
+  padding: 0;
 }
 
 .dock-icon {

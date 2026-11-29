@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Check, Plus, Search } from 'lucide-react-native';
 import { CachedExercise, fetchAndCacheCatalog, initDb } from '../lib/db';
-import { normalizeExerciseName } from '../../shared/exerciseCatalog.js';
+import { findCatalogExercise, normalizeExerciseName } from '../../shared/exerciseCatalog.js';
 import ExerciseVisual from './ExerciseVisual';
 import ExerciseDetailSheet from './ExerciseDetailSheet';
 import StatusBanner from './StatusBanner';
@@ -75,16 +75,20 @@ export default function ExerciseCatalogBrowser({ selectedIds, onAdd, header, con
       setError(String((e as { message?: string })?.message ?? 'Could not load exercises.'));
     } finally { setLoading(false); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { queueMicrotask(() => { void load(); }); }, [load]);
 
   useEffect(() => {
     const t = setTimeout(() => setQuery(normalizeExerciseName(text)), 250);
     return () => clearTimeout(t);
   }, [text]);
 
-  const rows = useMemo<Row[]>(() => catalog.map((exercise) => ({
-    exercise, search: normalizeExerciseName(`${exercise.name} ${exercise.muscle_group ?? ''} ${exercise.primary_muscles.join(' ')}`),
-  })), [catalog]);
+  const rows = useMemo<Row[]>(() => catalog.map((exercise) => {
+    const aliases = findCatalogExercise(exercise.name)?.aliases ?? [];
+    return {
+      exercise,
+      search: normalizeExerciseName(`${exercise.name} ${exercise.muscle_group ?? ''} ${exercise.primary_muscles.join(' ')} ${aliases.join(' ')}`),
+    };
+  }), [catalog]);
   const muscles = useMemo(() => [...new Set(catalog.map((e) => e.muscle_group).filter((m): m is string => !!m))].sort(), [catalog]);
   const filtered = useMemo(() => rows
     .filter((r) => (!muscle || r.exercise.muscle_group === muscle) && (!query || r.search.includes(query)))

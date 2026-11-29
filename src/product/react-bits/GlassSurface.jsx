@@ -166,7 +166,7 @@ const GlassSurface = ({
             <feColorMatrix
               in="dispRed"
               type="matrix"
-              values="1 0 0"
+              values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
               result="red"
             />
 
@@ -180,8 +180,7 @@ const GlassSurface = ({
             <feColorMatrix
               in="dispGreen"
               type="matrix"
-              values="0 0\
-  1"
+              values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
               result="green"
             />
 
@@ -189,8 +188,7 @@ const GlassSurface = ({
             <feColorMatrix
               in="dispBlue"
               type="matrix"
-              values="0 0\
-  1"
+              values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
               result="blue"
             />
 

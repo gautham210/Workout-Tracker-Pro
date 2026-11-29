@@ -11,12 +11,21 @@ type Props = { name?: string | null; muscle?: string | null; size?: number; widt
 function ExerciseVisual({ name, muscle, size = 56, width, height, radius = 16 }: Props) {
   const art = useMemo(() => exerciseArt({ name: name ?? undefined, muscle_group: muscle ?? undefined }), [name, muscle]);
   const xml = useMemo(() => exerciseSceneSvg(art.scene), [art.scene]);
-  const [photoFailed, setPhotoFailed] = useState(false);
-  const w = width ?? size; const h = height ?? size;
+  const [failedPhoto, setFailedPhoto] = useState<unknown>(null);
+  const photoFailed = art.photo != null && failedPhoto === art.photo;
+  const w = width ?? size;
+  const h = height ?? size;
   return (
-    <View style={[styles.box, { width: w, height: h, borderRadius: radius }]} accessible accessibilityRole="image" accessibilityLabel={`${art.identity.canonical_label || name || 'Exercise'} illustration`}>
+    <View
+      style={[styles.box, { width: w, height: h, borderRadius: radius }]}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={`${art.identity.canonical_label || name || 'Exercise'} illustration`}
+    >
       <SvgXml xml={xml} width="100%" height="100%" preserveAspectRatio="xMidYMid meet" />
-      {art.photo && !photoFailed ? <Image source={art.photo} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setPhotoFailed(true)} /> : null}
+      {art.photo && !photoFailed ? (
+        <Image source={art.photo} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setFailedPhoto(art.photo)} />
+      ) : null}
     </View>
   );
 }

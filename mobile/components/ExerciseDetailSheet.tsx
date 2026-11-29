@@ -1,5 +1,6 @@
-import React, { useMemo } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { resolveExercise } from '../../shared/exerciseCatalog.js';
 import type { CachedExercise } from '../lib/db';
@@ -16,12 +17,20 @@ const Section = ({ title, items }: { title: string; items: string[] }) => (
 );
 
 export default function ExerciseDetailSheet({ exercise, added, addLabel = 'Add to workout', onAdd, onClose }: Props) {
+  const insets = useSafeAreaInsets();
+  const [reduceMotion, setReduceMotion] = useState(false);
+  useEffect(() => {
+    let active = true;
+    AccessibilityInfo.isReduceMotionEnabled().then((v) => { if (active) setReduceMotion(v); }).catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener?.('reduceMotionChanged', setReduceMotion);
+    return () => { active = false; sub?.remove?.(); };
+  }, []);
   const info = useMemo(() => (exercise ? resolveExercise({ ...exercise }) : null), [exercise]);
   return (
-    <Modal visible={!!exercise} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close exercise details" />
+    <Modal visible={!!exercise} transparent animationType={reduceMotion ? 'fade' : 'slide'} onRequestClose={onClose}>
+      <Pressable style={styles.backdrop} accessibilityRole="button" onPress={onClose} accessibilityLabel="Close exercise details" />
       {exercise && info ? (
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(30, insets.bottom + 16) }]}>
           <View style={styles.headerRow}>
             <ExerciseVisual name={exercise.name} muscle={exercise.muscle_group} size={72} radius={20} />
             <View style={{ flex: 1 }}>

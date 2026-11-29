@@ -1,19 +1,16 @@
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { animate, useMotionValue, useMotionValueEvent, useReducedMotion } from 'motion/react';
-import { HugeiconsIcon } from '@hugeicons/react';
-// Huge Icons 4.3.4's barrel contains case-mismatched exports that are hidden
-// by Windows but fail on Vercel's case-sensitive Linux filesystem. These are
-// the package's official per-icon export paths; keeping them direct retains
-// the upstream React Bits PromptBar while avoiding the broken barrel.
-import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon';
-import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon';
-import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon';
-import File02Icon from '@hugeicons/core-free-icons/File02Icon';
-import HelpCircleIcon from '@hugeicons/core-free-icons/HelpCircleIcon';
-import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon';
-import PlusSignIcon from '@hugeicons/core-free-icons/PlusSignIcon';
-import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon';
-import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon';
+import {
+  Check,
+  ChevronDown,
+  CircleHelp,
+  FileText,
+  Mic,
+  Paperclip,
+  Plus,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import './PromptBar.css';
 
 const ARROW_UP = [12, 4.5, 18.5, 11, 14.25, 11, 14.25, 19.5, 9.75, 19.5, 9.75, 11, 5.5, 11];
@@ -24,7 +21,7 @@ const EDGE = 11;
 
 // Generic defaults only: callers supply their own sources, commands, models and efforts.
 const DEFAULT_SOURCES = [
-  { key: 'files', name: 'Photos & files', description: 'Upload from this device', icon: Attachment01Icon, attach: true }
+  { key: 'files', name: 'Photos & files', description: 'Upload from this device', icon: Paperclip, attach: true }
 ];
 const DEFAULT_COMMANDS = [];
 const DEFAULT_MODELS = [];
@@ -45,8 +42,11 @@ const parseToken = draft => {
   return { kind: m[2] === '@' ? 'at' : 'slash', query: m[3].toLowerCase(), start: m.index + m[1].length };
 };
 
-const renderIcon = (icon, size) =>
-  isValidElement(icon) ? icon : <HugeiconsIcon icon={icon} size={size} strokeWidth={1.8} />;
+const renderIcon = (IconOrEl, size) => {
+  if (isValidElement(IconOrEl)) return IconOrEl;
+  const Icon = IconOrEl;
+  return typeof Icon === 'function' || (Icon && typeof Icon === 'object') ? <Icon size={size} strokeWidth={1.8} /> : null;
+};
 
 function SendGlyph({ busy, morphDuration, squash, tilt }) {
   const reduce = useReducedMotion();
@@ -156,8 +156,13 @@ export default function PromptBar({
   const [pressed, setPressed] = useState(false);
 
   const model = models.find(m => m.key === modelKey) ?? models[0];
-  const token = dismissed ? null : parseToken(draft);
-  const open = plusOpen ? 'at' : (token?.kind ?? (modelOpen ? 'model' : effortOpen ? 'effort' : null));
+  const rawToken = dismissed ? null : parseToken(draft);
+  const token =
+    rawToken &&
+    ((rawToken.kind === 'at' && sources.length > 0) || (rawToken.kind === 'slash' && commands.length > 0))
+      ? rawToken
+      : null;
+  const open = plusOpen && sources.length > 0 ? 'at' : (token?.kind ?? (modelOpen ? 'model' : effortOpen ? 'effort' : null));
   const query = plusOpen ? '' : (token?.query ?? '');
   const list = (() => {
     if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query));
@@ -481,7 +486,7 @@ export default function PromptBar({
                 <span className="prompt-bar__effort-title">Effort</span>
                 <span className="prompt-bar__effort-level">{level}</span>
                 <span className="prompt-bar__effort-help" title="Higher effort thinks longer before answering">
-                  <HugeiconsIcon icon={HelpCircleIcon} size={14} strokeWidth={1.8} />
+                  <CircleHelp size={14} strokeWidth={1.8} />
                 </span>
               </div>
               <div className="prompt-bar__effort-ends">
@@ -542,7 +547,7 @@ export default function PromptBar({
                     <>
                       <span className="prompt-bar__row-tag">{row.tag}</span>
                       <span className="prompt-bar__row-check" data-on={row.key === model?.key ? '' : undefined}>
-                        <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
+                        <Check size={13} strokeWidth={2.5} />
                       </span>
                     </>
                   ) : null}
@@ -568,7 +573,7 @@ export default function PromptBar({
           <div className="prompt-bar__chips">
             {attachments.map((file, i) => (
               <span key={`${file}-${i}`} className="prompt-bar__chip">
-                <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
+                <FileText size={12} strokeWidth={2} />
                 <span className="prompt-bar__chip-name">{file}</span>
                 <button
                   type="button"
@@ -576,7 +581,7 @@ export default function PromptBar({
                   aria-label={`Remove ${file}`}
                   onClick={() => setAttachments(a => a.filter((_, j) => j !== i))}
                 >
-                  <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                  <X size={10} strokeWidth={2.5} />
                 </button>
               </span>
             ))}
@@ -618,7 +623,7 @@ export default function PromptBar({
               focusInput();
             }}
           >
-            <HugeiconsIcon icon={PlusSignIcon} size={16} strokeWidth={2} />
+            <Plus size={16} strokeWidth={2} />
           </button>
           {models.length > 0 ? (
             <button
@@ -637,7 +642,7 @@ export default function PromptBar({
               }}
             >
               <span>{model.name}</span>
-              <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={2.4} />
+              <ChevronDown size={12} strokeWidth={2.4} />
             </button>
           ) : null}
           {efforts.length > 0 ? (
@@ -656,7 +661,7 @@ export default function PromptBar({
                 focusInput();
               }}
             >
-              <HugeiconsIcon icon={SparklesIcon} size={13} strokeWidth={2} />
+              <Sparkles size={13} strokeWidth={2} />
               <span>{level}</span>
             </button>
           ) : null}
@@ -678,7 +683,7 @@ export default function PromptBar({
                   <i />
                 </span>
               ) : (
-                <HugeiconsIcon icon={Mic01Icon} size={15} strokeWidth={2} />
+                <Mic size={15} strokeWidth={2} />
               )}
             </button>
           ) : null}

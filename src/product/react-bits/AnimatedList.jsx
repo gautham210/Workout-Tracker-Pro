@@ -1,20 +1,26 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
-import { motion, useInView } from 'motion/react';
+import { motion, useInView, useReducedMotion } from 'motion/react';
 import './AnimatedList.css';
 
-const AnimatedItem = ({ children, delay = 0, index, onMouseEnter, onClick }) => {
+const AnimatedItem = ({ children, delay = 0, index, onMouseEnter, reduceMotion }) => {
   const ref = useRef(null);
-  const inView = useInView(ref, { amount: 0.5, triggerOnce: false });
+  const inView = useInView(ref, { amount: 0.35, triggerOnce: true });
+  if (reduceMotion) {
+    return (
+      <div ref={ref} data-index={index} onMouseEnter={onMouseEnter} style={{ marginBottom: '0.5rem' }}>
+        {children}
+      </div>
+    );
+  }
   return (
     <motion.div
       ref={ref}
       data-index={index}
       onMouseEnter={onMouseEnter}
-      onClick={onClick}
-      initial={{ scale: 0.7, opacity: 0 }}
-      animate={inView ? { scale: 1, opacity: 1 } : { scale: 0.7, opacity: 0 }}
-      transition={{ duration: 0.2, delay }}
-      style={{ marginBottom: '1rem', cursor: 'pointer' }}
+      initial={{ scale: 0.96, opacity: 0 }}
+      animate={inView ? { scale: 1, opacity: 1 } : { scale: 0.96, opacity: 0 }}
+      transition={{ duration: 0.18, delay }}
+      style={{ marginBottom: '0.5rem' }}
     >
       {children}
     </motion.div>
@@ -47,6 +53,7 @@ const AnimatedList = ({
   displayScrollbar = true,
   initialSelectedIndex = -1
 }) => {
+  const reduceMotion = useReducedMotion();
   const listRef = useRef(null);
   const [selectedIndex, setSelectedIndex] = useState(initialSelectedIndex);
   const [keyboardNav, setKeyboardNav] = useState(false);
@@ -109,17 +116,18 @@ const AnimatedList = ({
       const containerHeight = container.clientHeight;
       const itemTop = selectedItem.offsetTop;
       const itemBottom = itemTop + selectedItem.offsetHeight;
+      const scrollBehavior = reduceMotion ? 'auto' : 'smooth';
       if (itemTop < containerScrollTop + extraMargin) {
-        container.scrollTo({ top: itemTop - extraMargin, behavior: 'smooth' });
+        container.scrollTo({ top: itemTop - extraMargin, behavior: scrollBehavior });
       } else if (itemBottom > containerScrollTop + containerHeight - extraMargin) {
         container.scrollTo({
           top: itemBottom - containerHeight + extraMargin,
-          behavior: 'smooth'
+          behavior: scrollBehavior
         });
       }
     }
     setKeyboardNav(false);
-  }, [selectedIndex, keyboardNav]);
+  }, [selectedIndex, keyboardNav, reduceMotion]);
 
   return (
     <div className={`scroll-list-container ${className}`}>
@@ -127,14 +135,18 @@ const AnimatedList = ({
         {items.map((item, index) => (
           <AnimatedItem
             key={index}
-            delay={0.1}
+            delay={Math.min(index, 4) * 0.04}
             index={index}
+            reduceMotion={reduceMotion}
             onMouseEnter={() => handleItemMouseEnter(index)}
-            onClick={() => handleItemClick(item, index)}
           >
-            <div className={`item ${selectedIndex === index ? 'selected' : ''} ${itemClassName}`}>
-              <p className="item-text">{item}</p>
-            </div>
+            <button
+              type="button"
+              className={`item ${selectedIndex === index ? 'selected' : ''} ${itemClassName}`}
+              onClick={() => handleItemClick(item, index)}
+            >
+              <span className="item-text">{item}</span>
+            </button>
           </AnimatedItem>
         ))}
       </div>

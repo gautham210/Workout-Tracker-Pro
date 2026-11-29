@@ -1,4 +1,4 @@
-import { motion, useSpring, useTransform } from 'motion/react';
+import { motion, useReducedMotion, useSpring, useTransform } from 'motion/react';
 import { useEffect } from 'react';
 
 import './Counter.css';
@@ -31,10 +31,10 @@ function getValueRoundedToPlace(value, place) {
   return Math.floor(normalizeNearInteger(scaled));
 }
 
-function Digit({ place, value, height, digitStyle }) {
+function Digit({ place, value, height, digitStyle, reduce }) {
   const isDecimal = place === '.';
   const valueRoundedToPlace = isDecimal ? 0 : getValueRoundedToPlace(value, place);
-  const animatedValue = useSpring(valueRoundedToPlace);
+  const animatedValue = useSpring(valueRoundedToPlace, reduce ? { duration: 0 } : undefined);
 
   useEffect(() => {
     if (!isDecimal) {
@@ -46,6 +46,14 @@ function Digit({ place, value, height, digitStyle }) {
     return (
       <span className="counter-digit" style={{ height, ...digitStyle, width: 'fit-content' }}>
         .
+      </span>
+    );
+  }
+
+  if (reduce) {
+    return (
+      <span className="counter-digit" style={{ height, ...digitStyle }}>
+        <span className="counter-number">{Math.abs(valueRoundedToPlace) % 10}</span>
       </span>
     );
   }
@@ -84,6 +92,7 @@ export default function Counter({
   topGradientStyle,
   bottomGradientStyle
 }) {
+  const reduce = useReducedMotion();
   // Digits only: negative/NaN/exponent values would otherwise produce NaN places.
   const value = Number.isFinite(Number(rawValue)) ? Math.min(Math.max(0, Number(rawValue)), 1e15) : 0;
   const places = placesProp || defaultPlaces(value);
@@ -108,12 +117,13 @@ export default function Counter({
   };
   return (
     <span className="counter-container" style={containerStyle}>
-      <span className="counter-counter" style={{ ...defaultCounterStyle, ...counterStyle }}>
-        {places.map(place => (
-          <Digit key={place} place={place} value={value} height={height} digitStyle={digitStyle} />
+      <span className="sr-only">{value.toLocaleString()}</span>
+      <span className="counter-counter" aria-hidden="true" style={{ ...defaultCounterStyle, ...counterStyle }}>
+        {places.map((place, index) => (
+          <Digit key={`${place}-${index}`} place={place} value={value} height={height} digitStyle={digitStyle} reduce={reduce} />
         ))}
       </span>
-      <span className="gradient-container">
+      <span className="gradient-container" aria-hidden="true">
         <span className="top-gradient" style={topGradientStyle ? topGradientStyle : defaultTopGradientStyle}></span>
         <span
           className="bottom-gradient"

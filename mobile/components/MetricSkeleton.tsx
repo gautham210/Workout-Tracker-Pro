@@ -1,20 +1,36 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AccessibilityInfo, Animated, StyleSheet, View } from 'react-native';
 
 /** Pulsing placeholder blocks shown while real data loads. */
 export default function MetricSkeleton({ rows = 3, height = 72 }: { rows?: number; height?: number }) {
-  const opacity = useRef(new Animated.Value(0.5)).current;
+  const [opacity] = useState(() => new Animated.Value(0.55));
+
   useEffect(() => {
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver: true }),
-      Animated.timing(opacity, { toValue: 0.5, duration: 700, useNativeDriver: true }),
-    ]));
-    loop.start();
-    return () => loop.stop();
+    let active = true;
+    let loop: Animated.CompositeAnimation | null = null;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduce) => {
+        if (!active || reduce) return;
+        loop = Animated.loop(
+          Animated.sequence([
+            Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver: true }),
+            Animated.timing(opacity, { toValue: 0.5, duration: 700, useNativeDriver: true }),
+          ]),
+        );
+        loop.start();
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      loop?.stop();
+    };
   }, [opacity]);
+
   return (
     <View accessibilityLabel="Loading" accessibilityLiveRegion="polite">
-      {Array.from({ length: rows }).map((_, i) => <Animated.View key={i} style={[styles.block, { height, opacity }]} />)}
+      {Array.from({ length: rows }).map((_, i) => (
+        <Animated.View key={i} style={[styles.block, { height, opacity }]} />
+      ))}
     </View>
   );
 }

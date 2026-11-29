@@ -1,5 +1,14 @@
 :root {
   --bg-color: #f7f8fc;
+  --canvas: #f8fafc;
+  --canvas-deep: #f2f6fa;
+  --ink: #10213a;
+  --muted: #64748b;
+  --blue: #006ee6;
+  --blue-bright: #0c8aff;
+  --green: #169c58;
+  --orange: #d97706;
+  --danger: #d92d20;
   --surface-color: rgba(255, 255, 255, 0.92);
   --surface-subtle: #f1f4f9;
   --text-primary: #152033;
@@ -14,6 +23,8 @@
   --border-radius-sm: 16px;
   --shadow-soft: 0 14px 35px rgba(28, 42, 70, 0.08);
   --shadow-glow: 0 12px 34px rgba(0, 122, 255, 0.16);
+  --spring-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-press: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
