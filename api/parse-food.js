@@ -66,22 +66,38 @@ export default async function handler(req, res) {
   const checked = analyzeImageDataUri(req.body && typeof req.body === 'object' ? req.body.imageUri : undefined);
   if (checked.error) return fail(res, checked.status, checked.code, checked.error);
   const image = checked.image;
-  const apiKey = process.env.NVIDIA_API_KEY || process.env.OPENAI_API_KEY;
-  if (!apiKey) return fail(res, 503, 'not_configured', 'Food Scanner is not configured.');
+  const hasNvidia = Boolean(process.env.NVIDIA_API_KEY);
+  const hasOpenAi = Boolean(process.env.OPENAI_API_KEY);
+  if (!hasNvidia && !hasOpenAi) return fail(res, 503, 'not_configured', 'Food Scanner is not configured.');
 
   const started = Date.now();
-  try {
-    const nvidia = Boolean(process.env.NVIDIA_API_KEY);
-    const client = deps.createAiClient({ apiKey, baseURL: nvidia ? NVIDIA_VISION_ENDPOINT : undefined, timeout: TOTAL_BUDGET_MS, maxRetries: 0 });
-    let raw = await askProvider(client, image, nvidia, false, TOTAL_BUDGET_MS);
+  const tryProvider = async (useNvidia, strict, budgetMs) => {
+    const key = useNvidia ? process.env.NVIDIA_API_KEY : process.env.OPENAI_API_KEY;
+    const client = deps.createAiClient({ apiKey: key, baseURL: useNvidia ? NVIDIA_VISION_ENDPOINT : undefined, timeout: budgetMs, maxRetries: 0 });
+    const raw = await askProvider(client, image, useNvidia, strict, budgetMs);
     reportProviderDiagnostic(raw, image);
-    let parsed = validateFoodAnalysis(parseFoodProviderResponse(raw));
-    const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
-    if (!parsed && remaining >= MIN_RETRY_BUDGET_MS) {
-      raw = await askProvider(client, image, nvidia, true, remaining);
-      reportProviderDiagnostic(raw, image);
-      parsed = validateFoodAnalysis(parseFoodProviderResponse(raw));
+    return validateFoodAnalysis(parseFoodProviderResponse(raw));
+  };
+
+  try {
+    let parsed = null;
+    let lastError = null;
+    try {
+      parsed = await tryProvider(hasNvidia, false, TOTAL_BUDGET_MS);
+      const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
+      if (!parsed && remaining >= MIN_RETRY_BUDGET_MS) {
+        parsed = await tryProvider(hasNvidia, true, remaining);
+      }
+    } catch (error) {
+      lastError = error;
     }
+
+    const fallbackRemaining = TOTAL_BUDGET_MS - (Date.now() - started);
+    if (!parsed && hasNvidia && hasOpenAi && fallbackRemaining >= MIN_RETRY_BUDGET_MS && !/timeout|timed out|abort/i.test(errorMessage(lastError, ''))) {
+      lastError = null;
+      parsed = await tryProvider(false, false, fallbackRemaining);
+    }
+    if (lastError) throw lastError;
     if (!parsed) return fail(res, 502, 'provider_malformed', 'We couldn’t turn that image into a usable meal estimate. Try a clear photo with the food and portion in view.');
     const itemSummary = parsed.items.length ? `
 
@@ -95,7 +111,7 @@ To refine this: ${parsed.followUpQuestion}` : ''}`;
     return res.status(200).json({ text, macros: parsed, lowConfidence: parsed.confidence === 'Low' });
   } catch (error) {
     console.error('[parse-food] provider failure', safeLogMessage(error));
-    const timedOut = /timeout|timed out/i.test(errorMessage(error, ''));
+    const timedOut = /timeout|timed out|abort/i.test(errorMessage(error, ''));
     return fail(res, timedOut ? 504 : 502, timedOut ? 'provider_timeout' : 'provider_error', 'Food Scanner is temporarily unavailable. Try again shortly.');
   }
 }

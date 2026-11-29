@@ -20,12 +20,24 @@ export class ApiError extends Error {
   }
 }
 
-/** True for connectivity failures (no network, DNS, timeouts) as opposed to server rejections. */
+/** Safe error message extraction that never produces "[object Object]". */
+export function errorMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  if (error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    const msg = (error as { message: string }).message.trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
+/** True for connectivity failures (no network, DNS, timeouts, aborts) as opposed to server rejections. */
 export function isOfflineError(error: unknown): boolean {
   if (error instanceof ApiError) return error.code === 'network' || error.code === 'timeout';
   if (error instanceof TypeError) return true;
-  const message = String((error as { message?: unknown } | null)?.message ?? error ?? '');
-  return /network request failed|failed to fetch|fetch failed|network error|timed out|internet connection appears to be offline/i.test(message);
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === 'AbortError' || name === 'TimeoutError') return true;
+  const message = String((error as { message?: unknown } | null)?.message ?? '');
+  return /\babort|network request failed|failed to fetch|fetch failed|network error|timed out|internet connection appears to be offline/i.test(message);
 }
 
 export interface ChatMessage {
@@ -50,20 +62,29 @@ export const getAuthHeaders = async () => {
   return { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
 };
 
-export async function authenticatedPost(path: string, body: unknown) {
+export async function authenticatedPost(path: string, body: unknown, signal?: AbortSignal) {
   const configError = getConfigError();
   if (!BACKEND_URL || configError) throw new ApiError(configError ?? 'Backend URL is not configured.', 0, 'config');
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(`${BACKEND_URL}${path}`, { method: 'POST', headers: await getAuthHeaders(), body: JSON.stringify(body), signal: controller.signal });
+    response = await fetch(`${BACKEND_URL}${path}`, {
+      method: 'POST',
+      headers: await getAuthHeaders(),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (signal?.aborted) throw new ApiError('Request cancelled.', 0, 'timeout');
     if ((error as { name?: string })?.name === 'AbortError') throw new ApiError('The request timed out. Check your connection and try again.', 0, 'timeout');
     throw new ApiError('You appear to be offline. Check your connection and try again.', 0, 'network');
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -80,16 +101,17 @@ export async function authenticatedPost(path: string, body: unknown) {
 export async function sendChatMessage(
   messages: ChatMessage[],
   _context: unknown,
-  isNutritionist: boolean = false
+  isNutritionist: boolean = false,
+  signal?: AbortSignal,
 ): Promise<SuggestionResponse> {
   try {
-    const data = await authenticatedPost('/api/ai-chat', { messages: messages.slice(-12), isNutritionist });
+    const data = await authenticatedPost('/api/ai-chat', { messages: messages.slice(-12), isNutritionist }, signal);
     if (typeof data.text === 'string' && typeof data.intent === 'string') return data as SuggestionResponse;
     throw new Error('AI Coach returned an invalid response.');
   } catch (err: any) {
     console.error('[API] AI request failed:', err);
     if (err instanceof ApiError) throw err;
-    throw new Error(err.message || 'Failed to communicate with AI Coach endpoint.');
+    throw new Error(err.message || 'Failed to communicate with AI Coach endpoint.', { cause: err });
   }
 }
 
@@ -99,7 +121,7 @@ export async function parseWorkoutFromText(rawText: string, exercises: any[]): P
   } catch (err: any) {
     console.error('[API] Parse request failed:', err);
     if (err instanceof ApiError) throw err;
-    throw new Error(err.message || 'Failed to parse workout data.');
+    throw new Error(err.message || 'Failed to parse workout data.', { cause: err });
   }
 }
 
@@ -109,6 +131,6 @@ export async function scanFoodImage(base64Image: string): Promise<any> {
   } catch (err: any) {
     console.error('[API] Food scan request failed:', err);
     if (err instanceof ApiError) throw err;
-    throw new Error(err.message || 'Failed to analyze food image.');
+    throw new Error(err.message || 'Failed to analyze food image.', { cause: err });
   }
 }

@@ -11,8 +11,9 @@ const INTENTS = new Set(['nutrition', 'workout_generation', 'exercise_help', 're
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 export const NVIDIA_TEXT_MODEL = process.env.NVIDIA_TEXT_MODEL || 'meta/llama-3.1-8b-instruct';
 
-// Serialize as data inside delimiters; "<" is escaped so embedded text cannot close the block.
-const asDelimitedData = (tag, value) => `<${tag}>\n${JSON.stringify(value).replace(/</g, '\u003c').replace(/>/g, '\u003e')}\n</${tag}>`;
+// Serialize as data inside delimiters; "<" and ">" are escaped so embedded text cannot close the block.
+export const asDelimitedData = (tag, value) =>
+  `<${tag}>\n${JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}\n</${tag}>`;
 
 export function buildSystemPrompt({ isNutritionist, context, exerciseNames }) {
   const domain = isNutritionist
@@ -102,24 +103,27 @@ export default async function handler(req, res) {
       ],
     });
 
-    // Bounded to at most two provider calls. A small instruct model asked for a nested JSON
-    // envelope occasionally returns prose or markdown instead; one strict retry recovers those
-    // cheaply. Transport failures are NOT retried here -- the SDK already has retries off.
+    // Bounded to at most two provider calls within a shared 22s wall-clock budget. A small
+    // instruct model asked for a nested JSON envelope occasionally returns prose or markdown
+    // instead; one strict retry recovers those cheaply. Transport failures are NOT retried.
+    const deadline = Date.now() + 22_000;
     let raw = '';
     let validatedResponse = null;
     let lastError = null;
     for (const extraInstruction of ['', STRICT_OUTPUT_SUFFIX]) {
-      const completion = await client.chat.completions.create(requestBody(extraInstruction));
+      const remainingMs = deadline - Date.now();
+      if (extraInstruction && remainingMs < 6_000) break;
+      const attemptTimeout = Math.min(TIMEOUT_LIMIT_MS, Math.max(1_000, remainingMs));
+      const completion = await client.chat.completions.create(requestBody(extraInstruction), { timeout: attemptTimeout });
       const content = completion?.choices?.[0]?.message?.content?.trim() || '';
-      // Keep the most recent non-empty completion. An empty retry must not discard a usable
-      // prose answer the first attempt already produced.
-      if (content) raw = content;
-      if (!content) { lastError = new Error('empty completion'); continue; }
-      const parsed = extractJsonObject(content);
+      const parsed = content ? extractJsonObject(content) : null;
       if (parsed) {
         validatedResponse = validateCoachResponse(parsed, catalog);
         if (validatedResponse) break;
       }
+      // Keep a usable non-JSON prose answer rather than overwriting it with malformed JSON or empty text.
+      if (content && (!raw || (!/^\s*[{[`]/.test(content) && !parsed))) raw = content;
+      if (!content) { lastError = new Error('empty completion'); continue; }
       lastError = new Error('completion did not satisfy the response schema');
     }
 

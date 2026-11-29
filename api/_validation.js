@@ -142,10 +142,18 @@ export function validateCoachResponse(value, catalog) {
 
 const finiteNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 
+function validIsoDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return value;
+}
+
 export function validateWorkoutParse(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const split = typeof value.split === 'string' ? stripControlChars(value.split).trim().slice(0, 80) : 'Custom';
-  const date = typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date) ? value.date : null;
+  const date = validIsoDate(value.date);
   const exercises = Array.isArray(value.exercises) ? value.exercises.slice(0, 50).flatMap((exercise) => {
     if (!exercise || typeof exercise.name !== 'string') return [];
     // Strip control and bidi characters from model output before it can reach the UI or the
@@ -170,6 +178,12 @@ export function validateWorkoutParse(value) {
 
 function range(value) {
   const bounded = (low, high) => {
+    if (
+      low === null || low === undefined || low === '' || typeof low === 'boolean'
+      || high === null || high === undefined || high === '' || typeof high === 'boolean'
+    ) {
+      return null;
+    }
     const start = Number(low); const end = Number(high);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || end > 100000) return null;
     const format = number => Number.isInteger(number) ? String(number) : String(Number(number.toFixed(1)));
@@ -188,9 +202,11 @@ const textList = value => Array.isArray(value) ? value.flatMap(item => typeof it
 const asStrings = value => Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
 const foodRange = (value, keys, totals) => range(first(value, keys) ?? first(totals, keys));
 const confidenceLabel = (value) => {
-  const text = String(value ?? '').trim().toLowerCase();
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  const text = String(value).trim().toLowerCase();
+  if (!text) return null;
   if (text === 'high' || text === 'medium' || text === 'low') return `${text[0].toUpperCase()}${text.slice(1)}`;
-  const numeric = Number(value);
+  const numeric = Number(text);
   if (!Number.isFinite(numeric)) return null;
   const normalized = numeric > 1 && numeric <= 100 ? numeric / 100 : numeric;
   if (normalized < 0 || normalized > 1) return null;
@@ -219,7 +235,10 @@ export function validateFoodAnalysis(value) {
   const rawItems = first(value, ['items', 'foodItems', 'food_items', 'foods', 'ingredients', 'detected_items']);
   const itemNames = textList(rawItems);
   const detectedFoods = [...asStrings(first(value, ['detectedFoods', 'detected_foods', 'detectedFoodsList'])), ...itemNames]
-    .filter((food) => typeof food === 'string' && food.trim()).map((food) => food.trim().slice(0, 120)).filter((food, index, all) => all.indexOf(food) === index).slice(0, 12);
+    .filter((food) => typeof food === 'string' && food.trim())
+    .map((food) => cleanLine(food, 120))
+    .filter((food, index, all) => food && all.indexOf(food) === index)
+    .slice(0, 12);
   const totals = first(value, ['totals', 'totalNutrition', 'total_nutrition', 'nutritionTotals', 'nutrition_totals']) || {};
   const confidence = confidenceLabel(first(value, ['confidence', 'confidence_level', 'confidenceScore', 'confidence_score']));
   const caloriesRange = foodRange(value, ['caloriesRange', 'calories_range', 'calories', 'kcal', 'estimated_calories', 'totalCalories', 'total_calories'], totals);
@@ -227,15 +246,19 @@ export function validateFoodAnalysis(value) {
   const carbsRange = foodRange(value, ['carbsRange', 'carbs_range', 'carbs', 'carbohydrates', 'carbohydrates_g', 'carb_g', 'totalCarbs', 'total_carbs'], totals);
   const fatRange = foodRange(value, ['fatRange', 'fat_range', 'fat', 'fats', 'fat_g', 'totalFat', 'total_fat'], totals);
   if (!detectedFoods.length || !confidence || !caloriesRange || !proteinRange || !carbsRange || !fatRange) return null;
-  const assumptions = asStrings(first(value, ['assumptions', 'notes', 'analysisNotes', 'analysis_notes'])).filter((item) => typeof item === 'string' && item.trim()).slice(0, 8).map((item) => item.trim().slice(0, 240));
+  const assumptions = asStrings(first(value, ['assumptions', 'notes', 'analysisNotes', 'analysis_notes']))
+    .filter((item) => typeof item === 'string' && item.trim())
+    .slice(0, 8)
+    .map((item) => cleanLine(item, 240))
+    .filter(Boolean);
   const followUp = first(value, ['followUpQuestion', 'follow_up_question', 'followup', 'question']);
-  const followUpQuestion = typeof followUp === 'string' && followUp.trim() ? followUp.trim().slice(0, 300) : null;
+  const followUpQuestion = typeof followUp === 'string' && cleanLine(followUp, 300) ? cleanLine(followUp, 300) : null;
   const items = Array.isArray(rawItems) ? rawItems.slice(0, 12).flatMap((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
     const nameValue = first(item, ['name', 'food', 'food_name', 'label']);
     const portionValue = first(item, ['estimatedPortion', 'estimated_portion', 'portion', 'serving', 'quantity', 'estimated_portion_g', 'portion_g', 'grams']);
-    const name = typeof nameValue === 'string' ? nameValue.trim().slice(0, 120) : '';
-    const estimatedPortion = typeof portionValue === 'string' ? portionValue.trim().slice(0, 120) : Number.isFinite(Number(portionValue)) && Number(portionValue) > 0 ? `about ${Number(portionValue)} g` : '';
+    const name = typeof nameValue === 'string' ? cleanLine(nameValue, 120) : '';
+    const estimatedPortion = typeof portionValue === 'string' ? cleanLine(portionValue, 120) : Number.isFinite(Number(portionValue)) && Number(portionValue) > 0 ? `about ${Number(portionValue)} g` : '';
     const itemCalories = range(first(item, ['caloriesRange', 'calories_range', 'calories', 'kcal', 'estimated_calories']));
     const itemProtein = range(first(item, ['proteinRange', 'protein_range', 'protein', 'protein_g', 'proteinGrams']));
     const itemCarbs = range(first(item, ['carbsRange', 'carbs_range', 'carbs', 'carbohydrates', 'carbohydrates_g', 'carb_g']));
